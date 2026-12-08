@@ -67,6 +67,7 @@ export function MobileNav({ open, onClose }: MobileNavProps) {
             ))}
           </ul>
         </nav>
+        <div className="border-t border-[#30363d] p-3"><button type="button" onClick={async () => { await fetch("/api/auth/logout", { method: "POST" }); window.location.assign("/login"); }} className="w-full rounded-md px-3 py-2 text-left text-sm text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]">Log out</button></div>
       </SheetContent>
     </Sheet>
   );

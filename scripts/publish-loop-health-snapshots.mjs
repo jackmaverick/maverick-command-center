@@ -28,7 +28,10 @@ if (!databaseUrl) {
 }
 
 async function fetchLoopHealth() {
-  const response = await fetch(sourceUrl);
+  const headers = process.env.CRON_SECRET
+    ? { Authorization: `Bearer ${process.env.CRON_SECRET}` }
+    : undefined;
+  const response = await fetch(sourceUrl, { headers });
   if (!response.ok && response.status !== 207) {
     throw new Error(`Loop health source returned HTTP ${response.status}: ${await response.text()}`);
   }

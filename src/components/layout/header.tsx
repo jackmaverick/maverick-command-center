@@ -2,6 +2,14 @@
 
 import { Menu } from "lucide-react";
 import { useState } from "react";
+
+function LogoutButton() {
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    window.location.assign("/login");
+  }
+  return <button type="button" onClick={logout} className="rounded-md px-3 py-1.5 text-sm text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]">Log out</button>;
+}
 import { MobileNav } from "./mobile-nav";
 
 export function Header() {
@@ -21,6 +29,7 @@ export function Header() {
             Maverick Exteriors — Sales & Ops
           </span>
         </div>
+        <LogoutButton />
       </header>
       <MobileNav open={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />
     </>
