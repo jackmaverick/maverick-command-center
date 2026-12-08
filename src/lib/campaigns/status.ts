@@ -6,27 +6,36 @@
  * to `deriveCampaignStatus`, which applies the rules below **in order**; the
  * first rule that matches decides the pill.
  *
- *   1. paused  - the campaign is switched off in its own config
- *                (seq_campaigns.enabled = false, or every step disabled).
- *   2. broken  - it depends on a Mac mini worker whose heartbeat is stale
- *                (no beat for more than 3x its expected interval).
- *   3. shadow  - it is switched on but in dry-run: seq send_live = false,
- *                rv_settings.send_enabled = false, or the worker reports a
- *                non-live mode. Rows are evaluated but nothing is delivered.
- *   4. broken  - its send flag says live, rows came due in the last 12 weeks,
- *                and not one real send went out ("flag says live, nothing sent").
- *   5. live    - at least one real send in the last 14 days.
- *   6. unknown - we cannot see its sends at all (Hatch).
- *   7. broken  - activity-inferred source (no on/off flag we can read) with
- *                failures in the last 14 days and zero real sends in that time.
- *   8. paused  - activity-inferred source with no real send in 45+ days
- *                (inferred from silence, not from a flag).
- *   9. unknown - everything else: configured live but nothing has come due yet,
- *                or a quiet spell of 14-45 days that could be "no work" or
- *                "stalled" and that the data cannot tell apart.
+ *   1. paused     - the campaign's own `enabled` flag is false (read FIRST, so
+ *                   enabled=false wins even when send_live=true), or every
+ *                   step is disabled.
+ *   2. broken     - it depends on the Mac mini seq-send-worker (or the review
+ *                   system, for the review row) and that heartbeat is stale
+ *                   (no beat for more than 3x its expected interval).
+ *   3. shadow     - switched on but in dry-run: seq send_live = false,
+ *                   rv_settings.send_enabled = false, or the worker reports a
+ *                   non-live mode. Rows are evaluated but nothing is delivered.
+ *   4. broken     - send_live is on and rows are queued PAST their send time
+ *                   (due but not going out), or rows failed with no real send
+ *                   in the last 14 days.
+ *                   Rows skipped because their step is switched off
+ *                   ("skipped: step off") are a configuration choice and never
+ *                   count toward broken.
+ *   5. live       - at least one real send in the last 14 days.
+ *   6. live_idle  - send_live is on, nothing is due past its send time, and
+ *                   nothing has sent recently: the campaign is armed and
+ *                   waiting (nothing due, no enrollments, or never sent with
+ *                   0 due).
+ *   7. unknown    - we cannot see its sends at all (Hatch, unwired sources).
+ *   8. broken     - activity-inferred source (no on/off flag we can read) with
+ *                   failures in the last 14 days and zero real sends then.
+ *   9. paused     - activity-inferred source with no real send in 45+ days
+ *                   (inferred from silence, not from a flag).
+ *  10. unknown    - everything else, e.g. a quiet spell of 14-45 days that
+ *                   could be "no work" or "stalled".
  */
 
-export type CampaignStatus = "live" | "shadow" | "paused" | "broken" | "unknown";
+export type CampaignStatus = "live" | "live_idle" | "shadow" | "paused" | "broken" | "unknown";
 
 export const LIVE_WINDOW_DAYS = 14;
 export const INFERRED_PAUSE_DAYS = 45;
@@ -38,19 +47,17 @@ export interface StatusInput {
    * How the campaign is switched, from its own config:
    * - "on" / "off" / "shadow" when we can read a flag
    * - "inferred" when there is no flag and we infer from activity
-   * - "not_visible" when its sends never reach our data (Hatch)
+   * - "not_visible" when its sends never reach our data (Hatch, unwired)
    */
   config: "on" | "off" | "shadow" | "inferred" | "not_visible";
   /** Worker heartbeat this campaign depends on, if any. */
   heartbeat?: { stale: boolean; mode: string | null } | null;
   /** Real sends in the last LIVE_WINDOW_DAYS. */
   realRecent: number;
-  /** Failed rows in the last LIVE_WINDOW_DAYS (inferred sources). */
+  /** Failed rows in the last LIVE_WINDOW_DAYS. */
   failedRecent: number;
-  /** Real sends in the 12-week window. */
-  real12w: number;
-  /** Rows that came due in the 12-week window (sent or not). */
-  due12w: number;
+  /** Rows queued past their send time (due but not sent). Never includes step-off skips. */
+  queuedPastDue: number;
   /** Most recent real send, ISO string. */
   lastRealSendAt: string | null;
   now?: Date;
@@ -85,7 +92,7 @@ export function deriveCampaignStatus(input: StatusInput): StatusResult {
 
   // Rule 1
   if (input.config === "off") {
-    return { status: "paused", reason: "Switched off in its own config." };
+    return { status: "paused", reason: "Switched off in its own config (enabled = false or all steps off)." };
   }
   // Rule 2
   if (input.heartbeat?.stale) {
@@ -96,32 +103,56 @@ export function deriveCampaignStatus(input: StatusInput): StatusResult {
     input.config === "shadow" ||
     (input.config === "on" && input.heartbeat && input.heartbeat.mode && input.heartbeat.mode !== "live")
   ) {
-    return { status: "shadow", reason: "Switched on in dry-run: rows are evaluated but nothing is delivered." };
-  }
-  // Rule 4
-  if (input.config === "on" && input.due12w > 0 && input.real12w === 0) {
     return {
-      status: "broken",
-      reason: `Send flag is live and ${input.due12w} row(s) came due in 12 weeks, but nothing was sent.`,
+      status: "shadow",
+      reason:
+        input.queuedPastDue > 0
+          ? `Dry-run: ${input.queuedPastDue} row(s) came due and were held in shadow, nothing delivered.`
+          : "Switched on in dry-run: rows are evaluated but nothing is delivered.",
     };
+  }
+  if (input.config === "on") {
+    // Rule 4
+    if (input.queuedPastDue > 0) {
+      return {
+        status: "broken",
+        reason: `Send flag is live but ${input.queuedPastDue} row(s) are queued past their send time.`,
+      };
+    }
+    if (input.failedRecent > 0 && input.realRecent === 0) {
+      return {
+        status: "broken",
+        reason: `${input.failedRecent} failure(s) and no real sends in the last ${LIVE_WINDOW_DAYS} days.`,
+      };
+    }
   }
   // Rule 5
   if (input.realRecent > 0) {
     return { status: "live", reason: `${input.realRecent} real send(s) in the last ${LIVE_WINDOW_DAYS} days.` };
   }
   // Rule 6
+  if (input.config === "on") {
+    return {
+      status: "live_idle",
+      reason:
+        quietDays === null
+          ? "Send flag is live; nothing is due yet, so nothing has sent."
+          : `Send flag is live; nothing due right now (last real send ${Math.floor(quietDays)} days ago).`,
+    };
+  }
+  // Rule 7
   if (input.config === "not_visible") {
     return { status: "unknown", reason: "Sends happen outside our data, so they can't be verified here." };
   }
   if (input.config === "inferred") {
-    // Rule 7
+    // Rule 8
     if (input.failedRecent > 0) {
       return {
         status: "broken",
         reason: `${input.failedRecent} failure(s) and no real sends in the last ${LIVE_WINDOW_DAYS} days.`,
       };
     }
-    // Rule 8
+    // Rule 9
     if (quietDays === null || quietDays >= INFERRED_PAUSE_DAYS) {
       return {
         status: "paused",
@@ -132,10 +163,7 @@ export function deriveCampaignStatus(input: StatusInput): StatusResult {
       };
     }
   }
-  // Rule 9
-  if (input.config === "on" && input.due12w === 0) {
-    return { status: "unknown", reason: "Switched on, but nothing has come due yet." };
-  }
+  // Rule 10
   return {
     status: "unknown",
     reason:
@@ -170,12 +198,14 @@ export interface WeekCount {
   week: string;
   real: number | null;
   notSent: number | null;
+  /** Seq rows skipped because their step is switched off (config choice, not a failure). */
+  stepOff: number;
 }
 
 /** Fill every week in the window, defaulting missing weeks to 0 (or null when sends are not visible). */
 export function fillWeeks(
   weekKeys: string[],
-  rows: { wk: string; real: number | null; not_sent: number | null }[],
+  rows: { wk: string; real: number | null; not_sent: number | null; step_off?: number | null }[],
   opts: { realVisible?: boolean } = {},
 ): WeekCount[] {
   const realVisible = opts.realVisible ?? true;
@@ -186,6 +216,7 @@ export function fillWeeks(
       week,
       real: realVisible ? Number(r?.real ?? 0) : null,
       notSent: Number(r?.not_sent ?? 0),
+      stepOff: Number(r?.step_off ?? 0),
     };
   });
 }

@@ -7,6 +7,7 @@ import {
   CircleHelp,
   EyeOff,
   HeartPulse,
+  Moon,
   PauseCircle,
   Radio,
   XCircle,
@@ -27,6 +28,10 @@ interface Campaign {
   sendsVisible: boolean;
   real12w: number | null;
   notSent12w: number;
+  stepOff12w: number;
+  sentAllTime: number | null;
+  duePast: number | null;
+  upcoming: number | null;
   notSentLabel: string;
   weekly: WeekCount[];
   issues: string[];
@@ -60,13 +65,14 @@ const STATUS_STYLE: Record<
   { label: string; icon: typeof CheckCircle2; text: string; bg: string; border: string }
 > = {
   live: { label: "Live", icon: Radio, text: "text-[#3fb950]", bg: "bg-[#0f2d1c]", border: "border-[#238636]" },
+  live_idle: { label: "Live, idle", icon: Moon, text: "text-[#56d4dd]", bg: "bg-[#0c2a2e]", border: "border-[#1b7c83]" },
   shadow: { label: "Shadow", icon: EyeOff, text: "text-[#d29922]", bg: "bg-[#2d220f]", border: "border-[#9e6a03]" },
   paused: { label: "Paused", icon: PauseCircle, text: "text-[#a371f7]", bg: "bg-[#241a35]", border: "border-[#8957e5]" },
   broken: { label: "Broken", icon: XCircle, text: "text-[#f85149]", bg: "bg-[#2d1515]", border: "border-[#da3633]" },
   unknown: { label: "Unknown", icon: CircleHelp, text: "text-[#8b949e]", bg: "bg-[#21262d]", border: "border-[#30363d]" },
 };
 
-const STATUS_ORDER: CampaignStatus[] = ["broken", "live", "shadow", "unknown", "paused"];
+const STATUS_ORDER: CampaignStatus[] = ["broken", "live", "live_idle", "shadow", "unknown", "paused"];
 const GROUP_ORDER = [
   "Estimate Sent",
   "Insurance follow-up",
@@ -108,16 +114,20 @@ function StatusPill({ status }: { status: CampaignStatus }) {
 }
 
 function WeekBars({ campaign }: { campaign: Campaign }) {
-  const max = Math.max(1, ...campaign.weekly.map((w) => (w.real ?? 0) + (w.notSent ?? 0)));
+  const max = Math.max(1, ...campaign.weekly.map((w) => (w.real ?? 0) + (w.notSent ?? 0) + (w.stepOff ?? 0)));
   return (
     <div>
       <div className="flex h-20 items-end gap-1" role="img" aria-label={`12-week real sends for ${campaign.name}`}>
         {campaign.weekly.map((w) => {
           const real = w.real ?? 0;
           const notSent = w.notSent ?? 0;
-          const title = `Week of ${weekLabel(w.week)}: ${campaign.sendsVisible ? `${real} real` : "sends not visible"}, ${notSent} ${campaign.notSentLabel}`;
+          const stepOff = w.stepOff ?? 0;
+          const title = `Week of ${weekLabel(w.week)}: ${campaign.sendsVisible ? `${real} real` : "sends not visible"}, ${notSent} ${campaign.notSentLabel}${stepOff ? `, ${stepOff} skipped: step off` : ""}`;
           return (
             <div key={w.week} title={title} className="flex h-full flex-1 flex-col justify-end">
+              {stepOff > 0 && (
+                <div className="w-full rounded-t-sm bg-[#6e7681]/60" style={{ height: `${(stepOff / max) * 100}%` }} />
+              )}
               {notSent > 0 && (
                 <div className={`w-full rounded-t-sm ${campaign.sendsVisible ? "bg-[#9e6a03]/70" : "bg-[#1f6feb]/70"}`} style={{ height: `${(notSent / max) * 100}%` }} />
               )}
@@ -127,7 +137,7 @@ function WeekBars({ campaign }: { campaign: Campaign }) {
                   style={{ height: `${(real / max) * 100}%` }}
                 />
               )}
-              {real === 0 && notSent === 0 && <div className="h-px w-full bg-[#30363d]" />}
+              {real === 0 && notSent === 0 && stepOff === 0 && <div className="h-px w-full bg-[#30363d]" />}
             </div>
           );
         })}
@@ -174,6 +184,23 @@ function CampaignCard({ campaign }: { campaign: Campaign }) {
           <p className="font-medium text-[#d29922]">{campaign.notSentLabel === "n/a" || campaign.notSentLabel === "not tracked" ? "—" : campaign.notSent12w.toLocaleString()}</p>
         </div>
       </div>
+
+      {(campaign.duePast !== null || campaign.upcoming !== null || campaign.stepOff12w > 0) && (
+        <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+          <div>
+            <p className="text-[#6e7681]">Due, past send time</p>
+            <p className={`font-medium ${campaign.duePast ? "text-[#f0883e]" : "text-[#e6edf3]"}`}>{campaign.duePast ?? "—"}</p>
+          </div>
+          <div>
+            <p className="text-[#6e7681]">Upcoming</p>
+            <p className="font-medium text-[#e6edf3]">{campaign.upcoming ?? "—"}</p>
+          </div>
+          <div>
+            <p className="text-[#6e7681]">Skipped: step off, 12 wk</p>
+            <p className="font-medium text-[#8b949e]">{campaign.stepOff12w}</p>
+          </div>
+        </div>
+      )}
 
       <div className="mt-3">
         <WeekBars campaign={campaign} />
@@ -259,7 +286,7 @@ export default function CampaignsPage() {
         <h1 className="mb-2 text-2xl font-bold text-[#e6edf3]">Campaigns</h1>
         <p className="max-w-3xl text-[#8b949e]">
           Every outbound campaign, running or not, read live from Supabase. Green bars are real sends to homeowners; amber bars are
-          rows that came due but were not delivered (shadow, skipped, failed). Blue bars are Hatch enrollments, whose sends we cannot see. Weeks start Monday, times are Central.
+          rows that came due but were not delivered (shadow, skipped, failed); grey bars are rows skipped because their step is switched off. Blue bars are Hatch enrollments, whose sends we cannot see. Weeks start Monday, times are Central.
         </p>
         {data && <p className="mt-2 text-xs text-[#6e7681]">Updated {formatCT(data.generatedAt)} CT · read-only</p>}
       </div>
@@ -269,7 +296,7 @@ export default function CampaignsPage() {
 
       {data && (
         <>
-          <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-6">
             {STATUS_ORDER.map((s) => (
               <div key={s} className="rounded-lg border border-[#30363d] bg-[#161b22] p-4">
                 <p className="mb-1 text-xs text-[#8b949e]">{STATUS_STYLE[s].label}</p>
@@ -301,11 +328,12 @@ export default function CampaignsPage() {
           <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5 text-xs text-[#8b949e]">
             <h2 className="mb-2 text-sm font-semibold text-[#e6edf3]">How status is decided</h2>
             <ul className="list-disc space-y-1 pl-4">
-              <li><b>Paused</b>: switched off in its own config, or (for sources with no on/off flag) no real send in 45+ days.</li>
-              <li><b>Broken</b>: its worker heartbeat is stale; or its send flag is live and rows came due in 12 weeks with zero real sends; or only failures in the last 14 days.</li>
+              <li><b>Paused</b>: its enabled flag is false (checked first, even if send_live is true), all steps off, or (for sources with no on/off flag) no real send in 45+ days.</li>
+              <li><b>Broken</b>: its worker heartbeat is stale; or its send flag is live and rows are queued past their send time; or only failures in the last 14 days. Rows skipped because their step is off never count as broken.</li>
+              <li><b>Live, idle</b>: send flag is live but nothing is due and nothing sent recently.</li>
               <li><b>Shadow</b>: switched on in dry-run (send_live / send_enabled off, or the worker is not in live mode).</li>
               <li><b>Live</b>: at least one real send in the last 14 days.</li>
-              <li><b>Unknown</b>: sends are not visible to us (Hatch), nothing has come due yet, or a 14–45 day quiet spell.</li>
+              <li><b>Unknown</b>: sends are not visible to us (Hatch, unwired sources), or a 14–45 day quiet spell.</li>
             </ul>
             <p className="mt-2">Not shown: manual Jack-approved Estimate Sent batches (logged on the bot box, not in Supabase), direct mail, Google Ads/LSA.</p>
           </section>
