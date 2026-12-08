@@ -25,8 +25,9 @@ https://maverick-command-center.vercel.app
 
 ### Monitor Data Sync
 ```bash
-# Check last sync status
-curl https://maverick-command-center.vercel.app/api/sync
+# Check last sync status (read-only bot token)
+curl -H "Authorization: Bearer $COMMAND_CENTER_API_TOKEN" \
+  https://maverick-command-center.vercel.app/api/sync
 
 # Expected response:
 {
@@ -40,13 +41,16 @@ curl https://maverick-command-center.vercel.app/api/sync
 ### Verify Database Connection
 ```bash
 # Test dashboard API (should return KPIs)
-curl "https://maverick-command-center.vercel.app/api/dashboard?period=month"
+curl -H "Authorization: Bearer $COMMAND_CENTER_API_TOKEN" \
+  "https://maverick-command-center.vercel.app/api/dashboard?period=month"
 
 # Test pipeline API
-curl "https://maverick-command-center.vercel.app/api/pipeline?period=month"
+curl -H "Authorization: Bearer $COMMAND_CENTER_API_TOKEN" \
+  "https://maverick-command-center.vercel.app/api/pipeline?period=month"
 
 # Test segment data
-curl "https://maverick-exteriors.vercel.app/api/segments?segment=retail&period=month"
+curl -H "Authorization: Bearer $COMMAND_CENTER_API_TOKEN" \
+  "https://maverick-exteriors.vercel.app/api/segments?segment=retail&period=month"
 ```
 
 ## Troubleshooting
@@ -61,7 +65,8 @@ curl "https://maverick-exteriors.vercel.app/api/segments?segment=retail&period=m
 **Fix:**
 ```bash
 # Manual sync (triggers incremental update)
-curl -X POST https://maverick-command-center.vercel.app/api/sync
+curl -X POST https://maverick-command-center.vercel.app/api/sync \
+  -H "Authorization: Bearer $CRON_SECRET"
 ```
 
 ### Lead Count Discrepancy
@@ -143,10 +148,12 @@ curl -X POST https://maverick-command-center.vercel.app/api/recovery \
   -H "Authorization: Bearer $ADMIN_RECOVERY_KEY"
 
 # 3. Run full sync (will process all JobNimbus data)
-curl -X POST https://maverick-command-center.vercel.app/api/sync
+curl -X POST https://maverick-command-center.vercel.app/api/sync \
+  -H "Authorization: Bearer $CRON_SECRET"
 
 # 4. Monitor sync logs
-curl https://maverick-command-center.vercel.app/api/sync
+curl -H "Authorization: Bearer $COMMAND_CENTER_API_TOKEN" \
+  https://maverick-command-center.vercel.app/api/sync
 
 # 5. Verify data appears in dashboard
 # Visit https://maverick-command-center.vercel.app
@@ -165,7 +172,8 @@ cd ~/maverick-exteriors/Github\ Repos/maverick-command-center
 vercel redeploy
 
 # 4. Test connection
-curl "https://maverick-command-center.vercel.app/api/dashboard?period=month"
+curl -H "Authorization: Bearer $COMMAND_CENTER_API_TOKEN" \
+  "https://maverick-command-center.vercel.app/api/dashboard?period=month"
 ```
 
 ### Deploy Latest Code
@@ -179,7 +187,8 @@ git status
 git push origin main
 
 # Wait 60 seconds, then verify
-curl https://maverick-command-center.vercel.app/api/dashboard?period=month
+curl -H "Authorization: Bearer $COMMAND_CENTER_API_TOKEN" \
+  https://maverick-command-center.vercel.app/api/dashboard?period=month
 ```
 
 ## Performance Monitoring

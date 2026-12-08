@@ -1,18 +1,18 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { buildPipelineCashflowHealth } from "@/lib/pipeline-cashflow-monitor";
+import { GET as getPipelineCashflow } from "../route";
 
 export const dynamic = "force-dynamic";
 
-async function fetchPipelinePayload(request: NextRequest) {
-  const url = new URL("/api/financial/pipeline-cashflow", request.url);
-  const response = await fetch(url, { cache: "no-store" });
+async function fetchPipelinePayload() {
+  const response = await getPipelineCashflow();
   if (!response.ok) return null;
   return response.json();
 }
 
-export async function GET(request: NextRequest) {
+export async function GET() {
   try {
-    const apiData = await fetchPipelinePayload(request);
+    const apiData = await fetchPipelinePayload();
     const health = await buildPipelineCashflowHealth(apiData);
     const statusCode = health.status === "red" ? 503 : 200;
     return NextResponse.json(health, { status: statusCode });
