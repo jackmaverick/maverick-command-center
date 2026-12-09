@@ -275,15 +275,16 @@ export async function GET() {
            FROM public.seq_campaigns c
           ORDER BY c.key`,
       ),
-      // One row per (week, status, skip_reason, sent?) in the 12-week window. Bucketing into real /
+      // One row per (week, status, skip_reason, sent?) from the start of the 12-week window onward (exits dated
+      // later than today count too: a queued row that is cancelled keeps its original send time). Bucketing into real /
       // normal exit / hold / step off / problem happens in classify.ts so the rules are unit-tested.
       query<OutreachFactRow & { key: string }>(
         `SELECT o.campaign_key AS key, ${wk("COALESCE(o.sent_at, o.send_at)")} AS wk, o.status, o.skip_reason,
                 (o.sent_at IS NOT NULL) AS sent, count(*)::int AS n
            FROM public.seq_outreach o
            ${SEQ_JOINS("o")}
-          WHERE ${SEQ_NOT_TEST}
-            AND COALESCE(o.sent_at, o.send_at) >= ${WINDOW_START} AND COALESCE(o.sent_at, o.send_at) <= now()
+          WHERE ${SEQ_NOT_TEST} AND o.status <> 'queued'
+            AND COALESCE(o.sent_at, o.send_at) >= ${WINDOW_START}
           GROUP BY 1, 2, 3, 4, 5`,
       ),
       query<{
