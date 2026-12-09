@@ -26,7 +26,7 @@
  *                   nothing has sent recently: the campaign is armed and
  *                   waiting (nothing due, no enrollments, or never sent with
  *                   0 due).
- *   7. unknown    - we cannot see its sends at all (Hatch, unwired sources).
+ *   7. unknown    - we cannot see its sends at all (unwired sources).
  *   8. broken     - activity-inferred source (no on/off flag we can read) with
  *                   failures in the last 14 days and zero real sends then.
  *   9. paused     - activity-inferred source with no real send in 45+ days
@@ -47,7 +47,7 @@ export interface StatusInput {
    * How the campaign is switched, from its own config:
    * - "on" / "off" / "shadow" when we can read a flag
    * - "inferred" when there is no flag and we infer from activity
-   * - "not_visible" when its sends never reach our data (Hatch, unwired)
+   * - "not_visible" when its sends never reach our data (unwired)
    */
   config: "on" | "off" | "shadow" | "inferred" | "not_visible";
   /** Worker heartbeat this campaign depends on, if any. */
@@ -200,12 +200,23 @@ export interface WeekCount {
   notSent: number | null;
   /** Seq rows skipped because their step is switched off (config choice, not a failure). */
   stepOff: number;
+  /** Seq rows the engine ended on purpose (exit:*, superseded, replies...). Not a problem. */
+  normalExit: number;
+  /** Seq rows deliberately held or cancelled by hand. Not a problem. */
+  hold: number;
 }
 
 /** Fill every week in the window, defaulting missing weeks to 0 (or null when sends are not visible). */
 export function fillWeeks(
   weekKeys: string[],
-  rows: { wk: string; real: number | null; not_sent: number | null; step_off?: number | null }[],
+  rows: {
+    wk: string;
+    real: number | null;
+    not_sent: number | null;
+    step_off?: number | null;
+    normal_exit?: number | null;
+    hold?: number | null;
+  }[],
   opts: { realVisible?: boolean } = {},
 ): WeekCount[] {
   const realVisible = opts.realVisible ?? true;
@@ -217,6 +228,8 @@ export function fillWeeks(
       real: realVisible ? Number(r?.real ?? 0) : null,
       notSent: Number(r?.not_sent ?? 0),
       stepOff: Number(r?.step_off ?? 0),
+      normalExit: Number(r?.normal_exit ?? 0),
+      hold: Number(r?.hold ?? 0),
     };
   });
 }

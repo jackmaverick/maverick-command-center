@@ -26,16 +26,85 @@ describe("GET /api/campaigns", () => {
       expect(s).not.toMatch(/SELECT[^;]*\b(to_phone|to_email|phone_e164|to_number|to_addr|email_to)\b\s*(,|FROM)/i);
     }
   });
-  it("returns 200 with no-store and Hatch marked not visible", async () => {
+  it("returns 200 with no-store, no Hatch rows, and Insurance Denial marked not wired", async () => {
     query.mockResolvedValue([]);
     const r = await GET();
     expect(r.status).toBe(200);
     expect(r.headers.get("cache-control")).toBe("no-store");
     const body = await r.json();
-    const hatch = body.campaigns.find((c: { id: string }) => c.id === "hatch:campaigns");
-    expect(hatch.sendsVisible).toBe(false);
-    expect(hatch.real12w).toBeNull();
+    const ids = body.campaigns.map((c: { id: string }) => c.id);
+    expect(ids.some((id: string) => /hatch|speed_to_lead/i.test(id))).toBe(false);
+    expect(JSON.stringify(body.campaigns)).not.toMatch(/hatch/i);
+    const denial = body.campaigns.find((c: { id: string }) => c.id === "unwired:insurance_denial");
+    expect(denial.wired).toBe(false);
+    expect(denial.sendsVisible).toBe(false);
+    expect(denial.real12w).toBeNull();
     expect(body.weeks).toHaveLength(12);
+    expect(typeof body.generatedAt).toBe("string");
+  });
+  it("lists the three engine services even when no heartbeat rows exist (stale)", async () => {
+    query.mockResolvedValue([]);
+    const body = await (await GET()).json();
+    expect(body.workers.map((w: { service: string }) => w.service)).toEqual([
+      "mac-mini:seq-send-worker",
+      "mac-mini:seq-worker-watchdog",
+      "supabase:seq-engine-deadman",
+    ]);
+    expect(body.workers.every((w: { stale: boolean }) => w.stale)).toBe(true);
+  });
+  it("excludes test jobs with the engine's own rule, not a name match", async () => {
+    query.mockResolvedValue([]);
+    await GET();
+    const sql = query.mock.calls.map(([q]) => String(q)).join("\n");
+    expect(sql).toContain("seq_job_exclusions");
+    expect(sql).toContain("excluded_job_jnids");
+    expect(sql).not.toMatch(/~\*\s*'test'/);
+    expect(sql).not.toContain("hatch_webhook_events");
+  });
+  it("shows enabled=false as OFF even when send_live is true (adjuster_appt_sched)", async () => {
+    query.mockImplementation(async (sql: string) => {
+      const q = String(sql);
+      if (q.includes("FROM public.seq_campaigns c") && q.includes("steps_total")) {
+        return [
+          { key: "adjuster_appt_sched", name: "Adjuster Appointment Scheduled", owner_bot: null, enabled: false, send_live: true,
+            live_guard: null, off_reason: null, steps_total: 1, steps_enabled: 1, window_open: true },
+          { key: "waiting_on_claim", name: "Waiting on Claim", owner_bot: null, enabled: true, send_live: true,
+            live_guard: "trigger_status", off_reason: null, steps_total: 2, steps_enabled: 2, window_open: true },
+        ];
+      }
+      return [];
+    });
+    const body = await (await GET()).json();
+    const adj = body.campaigns.find((c: { id: string }) => c.id === "seq:adjuster_appt_sched");
+    expect(adj.engine.effective).toBe("off");
+    expect(adj.engine.sendLive).toBe(true);
+    expect(adj.status).toBe("paused");
+    const wait = body.campaigns.find((c: { id: string }) => c.id === "seq:waiting_on_claim");
+    expect(wait.engine.liveGuard).toBe("trigger_status");
+    expect(wait.engine.effective).toBe("live");
+  });
+  it("buckets seq rows into normal exits vs real problems", async () => {
+    query.mockImplementation(async (sql: string) => {
+      const q = String(sql);
+      if (q.includes("FROM public.seq_campaigns c") && q.includes("steps_total"))
+        return [{ key: "estimate_sent", name: "Estimate Sent", owner_bot: null, enabled: true, send_live: true,
+          live_guard: null, off_reason: null, steps_total: 2, steps_enabled: 2, window_open: true }];
+      if (q.includes("AS sent, count(*)::int AS n"))
+        return [
+          { key: "estimate_sent", wk: "2026-12-07", status: "cancelled", skip_reason: "exit:status_changed", sent: false, n: 44 },
+          { key: "estimate_sent", wk: "2026-12-07", status: "cancelled", skip_reason: "exit:reply", sent: false, n: 61 },
+          { key: "estimate_sent", wk: "2026-12-07", status: "skipped", skip_reason: "no_mobile", sent: false, n: 1 },
+          { key: "estimate_sent", wk: "2026-12-07", status: "failed", skip_reason: null, sent: false, n: 2 },
+          { key: "estimate_sent", wk: "2026-12-07", status: "sent", skip_reason: null, sent: true, n: 7 },
+        ];
+      return [];
+    });
+    const body = await (await GET()).json();
+    const est = body.campaigns.find((c: { id: string }) => c.id === "seq:estimate_sent");
+    expect(est.breakdown.normalExits.total).toBe(105);
+    expect(est.breakdown.problems.total).toBe(3);
+    expect(est.notSent12w).toBe(3);
+    expect(est.real12w).toBe(7);
   });
   it("fails closed without leaking errors", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});

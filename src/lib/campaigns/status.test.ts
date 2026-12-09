@@ -55,8 +55,8 @@ describe("helpers", () => {
   it("fills missing weeks and hides real counts when not visible", () => {
     const filled = fillWeeks(["2026-11-30", "2026-12-07"], [{ wk: "2026-12-07", real: 2, not_sent: 1 }]);
     expect(filled).toEqual([
-      { week: "2026-11-30", real: 0, notSent: 0, stepOff: 0 },
-      { week: "2026-12-07", real: 2, notSent: 1, stepOff: 0 },
+      { week: "2026-11-30", real: 0, notSent: 0, stepOff: 0, normalExit: 0, hold: 0 },
+      { week: "2026-12-07", real: 2, notSent: 1, stepOff: 0, normalExit: 0, hold: 0 },
     ]);
     expect(fillWeeks(["2026-12-07"], [], { realVisible: false })[0].real).toBeNull();
   });
