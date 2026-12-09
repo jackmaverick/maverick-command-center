@@ -49,6 +49,7 @@ describe("GET /api/campaigns", () => {
       "mac-mini:seq-send-worker",
       "mac-mini:seq-worker-watchdog",
       "supabase:seq-engine-deadman",
+      "mac-mini:review-system",
     ]);
     expect(body.workers.every((w: { stale: boolean }) => w.stale)).toBe(true);
   });
@@ -89,7 +90,7 @@ describe("GET /api/campaigns", () => {
       if (q.includes("FROM public.seq_campaigns c") && q.includes("steps_total"))
         return [{ key: "estimate_sent", name: "Estimate Sent", owner_bot: null, enabled: true, send_live: true,
           live_guard: null, off_reason: null, steps_total: 2, steps_enabled: 2, window_open: true }];
-      if (q.includes("AS sent, count(*)::int AS n"))
+      if (q.includes("AS future"))
         return [
           { key: "estimate_sent", wk: "2026-12-07", status: "cancelled", skip_reason: "exit:status_changed", sent: false, n: 44 },
           { key: "estimate_sent", wk: "2026-12-07", status: "cancelled", skip_reason: "exit:reply", sent: false, n: 61 },
@@ -105,6 +106,55 @@ describe("GET /api/campaigns", () => {
     expect(est.breakdown.problems.total).toBe(3);
     expect(est.notSent12w).toBe(3);
     expect(est.real12w).toBe(7);
+  });
+  it("reads each worker's expected interval from service_heartbeats (300 s -> stale after 15 min)", async () => {
+    const beat = new Date(Date.now() - 8 * 60 * 1000);
+    query.mockImplementation(async (sql: string) =>
+      String(sql).includes("FROM public.service_heartbeats")
+        ? [{ service: "mac-mini:seq-send-worker", version: "v", status: "ok", last_beat_at: beat, last_ok_at: beat,
+             expected_interval_s: 300, mode: "live", due: 0, sent: 0, shadow: 0, errors: 0, held: 0, delivered: null }]
+        : [],
+    );
+    const body = await (await GET()).json();
+    const w = body.workers.find((x: { service: string }) => x.service === "mac-mini:seq-send-worker");
+    expect(w.beatEveryS).toBe(300);
+    expect(w.staleAfterS).toBe(900);
+    expect(w.stale).toBe(false);
+    const rv = body.workers.find((x: { service: string }) => x.service === "mac-mini:review-system");
+    expect(rv.beatEveryS).toBe(300);
+    expect(rv.stale).toBe(true);
+  });
+  it("splits held rows into past (12 wk) and upcoming", async () => {
+    query.mockImplementation(async (sql: string) => {
+      const q = String(sql);
+      if (q.includes("FROM public.seq_campaigns c") && q.includes("steps_total"))
+        return [{ key: "waiting_on_claim", name: "Waiting on Claim", owner_bot: null, enabled: true, send_live: true,
+          live_guard: "trigger_status", off_reason: null, steps_total: 2, steps_enabled: 2, window_open: true }];
+      if (q.includes("AS future"))
+        return [
+          { key: "waiting_on_claim", wk: "2026-12-14", status: "cancelled", skip_reason: "claim_update_hold_1209", sent: false, future: true, n: 17 },
+          { key: "waiting_on_claim", wk: "2026-12-07", status: "skipped", skip_reason: "hold_jack_1207", sent: false, future: false, n: 2 },
+        ];
+      return [];
+    });
+    const body = await (await GET()).json();
+    const w = body.campaigns.find((c: { id: string }) => c.id === "seq:waiting_on_claim");
+    expect(w.c11.held12w).toBe(2);
+    expect(w.c11.heldUpcoming).toBe(17);
+    expect(w.breakdown.holds.total).toBe(2);
+    expect(w.breakdown.holdsUpcoming.total).toBe(17);
+  });
+  it("review-system shadow decisions are not problems", async () => {
+    query.mockImplementation(async (sql: string) =>
+      String(sql).includes("'rv_review_system' AS key")
+        ? [{ key: "rv_review_system", wk: "2026-12-07", real: 0, not_sent: 63 }]
+        : [],
+    );
+    const body = await (await GET()).json();
+    const rv = body.campaigns.find((c: { id: string }) => c.id === "rv:review_system");
+    expect(rv.notSent12w).toBe(0);
+    expect(rv.shadowDecisions12w).toBe(63);
+    expect(rv.notSentLabel).toBe("shadow decisions");
   });
   it("fails closed without leaking errors", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});

@@ -3,6 +3,7 @@ import {
   classifyOutreach,
   describeLiveGuard,
   ENGINE_SERVICES,
+  expectedIntervalS,
   isServiceStale,
   reasonLabel,
   seqEffectiveState,
@@ -94,22 +95,27 @@ describe("seqEffectiveState / describeLiveGuard", () => {
 });
 
 describe("worker staleness thresholds", () => {
-  const [worker, watchdog, deadman] = ENGINE_SERVICES;
   const now = new Date("2026-12-09T16:00:00Z");
-  const ago = (s: number) => new Date(now.getTime() - s * 1000).toISOString();
-  it("is 3x each service's beat interval", () => {
-    expect(serviceStaleAfterS(worker)).toBe(360);
-    expect(serviceStaleAfterS(watchdog)).toBe(900);
-    expect(serviceStaleAfterS(deadman)).toBe(900);
+  const ago = (sec: number) => new Date(now.getTime() - sec * 1000).toISOString();
+  it("uses service_heartbeats.expected_interval_s, falling back to 300 s", () => {
+    expect(expectedIntervalS(300)).toBe(300);
+    expect(expectedIntervalS(120)).toBe(120);
+    expect(expectedIntervalS(null)).toBe(300);
+    expect(expectedIntervalS(0)).toBe(300);
   });
-  it("send worker goes stale after 6 minutes; watchdog and dead-man tolerate 15", () => {
-    expect(isServiceStale(worker, ago(300), now)).toBe(false);
-    expect(isServiceStale(worker, ago(400), now)).toBe(true);
-    expect(isServiceStale(watchdog, ago(400), now)).toBe(false);
-    expect(isServiceStale(deadman, ago(1000), now)).toBe(true);
+  it("is stale after 3x the expected interval (300 s -> 15 min)", () => {
+    expect(serviceStaleAfterS(300)).toBe(900);
+    expect(serviceStaleAfterS(null)).toBe(900);
+    expect(isServiceStale(300, ago(400), now)).toBe(false);
+    expect(isServiceStale(300, ago(850), now)).toBe(false);
+    expect(isServiceStale(300, ago(1000), now)).toBe(true);
+    expect(isServiceStale(120, ago(400), now)).toBe(true);
   });
   it("no beat on record is stale", () => {
-    expect(isServiceStale(worker, null, now)).toBe(true);
-    expect(isServiceStale(worker, "not a date", now)).toBe(true);
+    expect(isServiceStale(300, null, now)).toBe(true);
+    expect(isServiceStale(300, "not a date", now)).toBe(true);
+  });
+  it("the panel lists the review system too", () => {
+    expect(ENGINE_SERVICES.map((s) => s.service)).toContain("mac-mini:review-system");
   });
 });

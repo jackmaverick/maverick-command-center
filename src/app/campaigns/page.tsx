@@ -187,9 +187,15 @@ function ReasonList({ title, tone, b }: { title: string; tone: string; b: { tota
   );
 }
 
+function pillLabelFor(c: Campaign): string | undefined {
+  if (!c.wired) return "Not wired";
+  if (c.engine?.effective === "off") return "Off";
+  return undefined;
+}
+
 function CampaignCard({ campaign }: { campaign: Campaign }) {
   const c = campaign;
-  const pillLabel = c.engine?.effective === "off" ? "Off" : undefined;
+  const pillLabel = pillLabelFor(c);
   return (
     <div className="rounded-lg border border-[#30363d] bg-[#161b22] p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -235,7 +241,8 @@ function CampaignCard({ campaign }: { campaign: Campaign }) {
         <div className="mt-3 space-y-1.5 rounded border border-[#21262d] bg-[#0d1117] p-2.5">
           <ReasonList title="Real problems (12 wk)" tone={c.breakdown.problems.total ? "text-[#f0883e]" : "text-[#8b949e]"} b={c.breakdown.problems} />
           <ReasonList title="Normal exits (12 wk), not a problem" tone="text-[#8b949e]" b={c.breakdown.normalExits} />
-          {c.breakdown.holds.total > 0 && <ReasonList title="Held by hand (12 wk)" tone="text-[#8b949e]" b={c.breakdown.holds} />}
+          {c.breakdown.holds.total > 0 && <ReasonList title="Held by hand (12 wk, up to now)" tone="text-[#8b949e]" b={c.breakdown.holds} />}
+          {c.breakdown.holdsUpcoming.total > 0 && <ReasonList title="Held, upcoming (send time still ahead)" tone="text-[#8b949e]" b={c.breakdown.holdsUpcoming} />}
           {c.breakdown.stepOff.total > 0 && <ReasonList title="Step switched off (12 wk)" tone="text-[#8b949e]" b={c.breakdown.stepOff} />}
         </div>
       ) : (
@@ -243,7 +250,14 @@ function CampaignCard({ campaign }: { campaign: Campaign }) {
         c.notSentLabel !== "not tracked" && (
           <p className="mt-3 text-xs text-[#8b949e]">
             <span className="capitalize">{c.notSentLabel}</span>, 12 wk:{" "}
-            <span className="font-medium text-[#d29922]">{c.notSent12w.toLocaleString()}</span>
+            {c.shadowDecisions12w !== undefined ? (
+              <>
+                <span className="font-medium text-[#8b949e]">{c.shadowDecisions12w.toLocaleString()}</span> (distinct homeowner+step per
+                week, dry-run only; not problems)
+              </>
+            ) : (
+              <span className="font-medium text-[#d29922]">{c.notSent12w.toLocaleString()}</span>
+            )}
           </p>
         )
       )}
@@ -251,7 +265,7 @@ function CampaignCard({ campaign }: { campaign: Campaign }) {
       {c.c11 && (
         <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#8b949e] sm:grid-cols-4">
           <span>Deferred rows: <b className="text-[#e6edf3]">{c.c11.deferred}</b></span>
-          <span>Held rows (12 wk): <b className="text-[#e6edf3]">{c.c11.held12w}</b></span>
+          <span>Held (12 wk): <b className="text-[#e6edf3]">{c.c11.held12w}</b> · held, upcoming: <b className="text-[#e6edf3]">{c.c11.heldUpcoming}</b></span>
           <span>
             Reply stops:{" "}
             <b className="text-[#e6edf3]">
@@ -319,7 +333,7 @@ function WorkerCard({ worker, nowMs }: { worker: Worker; nowMs: number }) {
         {worker.mode ? ` · mode ${worker.mode}` : ""}
       </p>
       <p className="mt-1 text-[11px] text-[#6e7681]">
-        Beats about every {duration(worker.beatEveryS)}; stale after {duration(worker.staleAfterS)} with no beat.
+        Expected to beat every {duration(worker.beatEveryS)} ({worker.intervalSource}); stale after {duration(worker.staleAfterS)} with no beat.
       </p>
       {entries.length > 0 && (
         <p className="mt-1 font-mono text-xs text-[#6e7681]">{entries.map(([k, v]) => `${k} ${v}`).join(" · ")}</p>
@@ -391,13 +405,19 @@ function OverviewTable({ campaigns }: { campaigns: Campaign[] }) {
                   <span className="text-[#6e7681]">—</span>
                 )}
               </td>
-              <td className="px-3 py-2"><StatusPill status={c.status} label={c.engine?.effective === "off" ? "Off" : undefined} /></td>
+              <td className="px-3 py-2"><StatusPill status={c.status} label={pillLabelFor(c)} /></td>
               <td className="px-3 py-2 text-[#3fb950]">{dash(c.sentToday)}</td>
               <td className="px-3 py-2 text-[#3fb950]">{dash(c.sent7d)}</td>
               <td className={`px-3 py-2 ${c.dueNow ? "text-[#f0883e]" : "text-[#e6edf3]"}`}>{dash(c.dueNow)}</td>
               <td className={`px-3 py-2 ${c.overdue24h ? "text-[#f85149]" : "text-[#e6edf3]"}`}>{dash(c.overdue24h)}</td>
               <td className="px-3 py-2 text-[#e6edf3]">{nextLabel(c)}</td>
-              <td className={`px-3 py-2 ${c.notSent12w ? "text-[#f0883e]" : "text-[#8b949e]"}`}>{c.wired && c.sendsVisible ? c.notSent12w : "—"}</td>
+              <td className={`px-3 py-2 ${c.notSent12w ? "text-[#f0883e]" : "text-[#8b949e]"}`}>
+                {c.shadowDecisions12w !== undefined
+                  ? `— (${c.shadowDecisions12w} shadow decisions)`
+                  : c.wired && c.sendsVisible
+                    ? c.notSent12w
+                    : "—"}
+              </td>
               <td className="px-3 py-2 text-[#8b949e]">{c.breakdown ? c.breakdown.normalExits.total + c.breakdown.holds.total : "—"}</td>
             </tr>
           ))}
@@ -492,7 +512,7 @@ export default function CampaignsPage() {
           </div>
 
           <h2 className="mb-3 text-lg font-semibold text-[#e6edf3]">Worker health</h2>
-          <div className="mb-6 grid gap-3 lg:grid-cols-3">
+          <div className="mb-6 grid gap-3 lg:grid-cols-2 2xl:grid-cols-4">
             {data.workers.map((w) => (
               <WorkerCard key={w.service} worker={w} nowMs={nowMs} />
             ))}
