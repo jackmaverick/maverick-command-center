@@ -10,8 +10,23 @@ import {
   type StatusInput,
   type WeekCount,
 } from "@/lib/campaigns/status";
+import {
+  addToBuckets,
+  classifyOutreach,
+  describeLiveGuard,
+  emptyBuckets,
+  ENGINE_SERVICES,
+  isServiceStale,
+  seqEffectiveState,
+  serviceStaleAfterS,
+  topReasonList,
+  type BucketTotals,
+  type OutreachFactRow,
+} from "@/lib/campaigns/classify";
 
 export const dynamic = "force-dynamic";
+export const revalidate = 0;
+export const fetchCache = "force-no-store";
 
 /*
  * Campaigns tab API. READ-ONLY: every statement below is a plain SELECT.
@@ -24,11 +39,68 @@ const TZ = "America/Chicago";
 // Start of the 12-week window: Monday 00:00 CT, 11 weeks before this week's Monday.
 const WINDOW_START = `((date_trunc('week', now() AT TIME ZONE '${TZ}') - interval '11 weeks') AT TIME ZONE '${TZ}')`;
 const RECENT = `(now() - interval '${LIVE_WINDOW_DAYS} days')`;
-// Seq rows on test jobs are excluded everywhere seq counts are shown (there is no test flag).
-const SEQ_NOT_TEST = `NOT COALESCE(j.name ~* 'test' OR j.customer ~* 'test' OR j.primary_contact_name ~* 'test', false)`;
+// Test/excluded jobs: mirrors the seq engine's own exclusion, not a name match. The engine skips a job when
+//  (1) its number is in public.seq_job_exclusions  (seq_due_outreach, seq_check_job_exits, seq_record_live_check
+//      and worker.py excluded_numbers(): "seq_job_exclusions x JOIN jobs jx ON jx.number = x.job_number"), or
+//  (2) its jnid is in the campaign's settings.excluded_job_jnids (worker.py claim_live_refusal;
+//      seq_claim_exclusion), or, for filing_claim, its primary contact is in settings.excluded_contact_jnids.
+// Aliases: <a> = the seq row (needs job_jnid, campaign_key), j = public.jobs, c = public.seq_campaigns.
+const seqExcluded = (a: string) => `(
+  EXISTS (SELECT 1 FROM public.seq_job_exclusions x WHERE x.job_number = j.number)
+  OR ${a}.job_jnid IN (SELECT jsonb_array_elements_text(COALESCE(c.settings->'excluded_job_jnids', '[]'::jsonb)))
+  OR (c.key = 'filing_claim' AND j.primary_contact_jnid IN (SELECT jsonb_array_elements_text(COALESCE(c.settings->'excluded_contact_jnids', '[]'::jsonb)))))`;
+const SEQ_JOINS = (a: string) => `LEFT JOIN public.jobs j ON j.jnid = ${a}.job_jnid LEFT JOIN public.seq_campaigns c ON c.key = ${a}.campaign_key`;
+const ctDay = (col: string) => `((${col}) AT TIME ZONE '${TZ}')::date = (now() AT TIME ZONE '${TZ}')::date`;
+const SEQ_NOT_TEST = `NOT COALESCE(${seqExcluded("o")}, false)`;
+const SEQ_REAL = `(o.sent_at IS NOT NULL OR o.status = 'sent')`;
 const wk = (col: string) => `to_char(date_trunc('week', (${col}) AT TIME ZONE '${TZ}'), 'YYYY-MM-DD')`;
 
 type WeekRow = { key: string; wk: string; real: number | null; not_sent: number | null; step_off?: number | null };
+
+export interface SeqEngineInfo {
+  enabled: boolean;
+  /** seq_campaigns.settings->>'send_live' */
+  sendLive: boolean;
+  /** seq_campaigns.settings->>'live_guard' (null = the engine default for that campaign). */
+  liveGuard: string | null;
+  guardLabel: string;
+  /** enabled=false (or every step off) wins over send_live. */
+  effective: "off" | "shadow" | "live";
+  offReason: string | null;
+  stepsEnabled: number;
+  stepsTotal: number;
+  /** Is the campaign's send window open right now (seq_clamp_send_at). */
+  windowOpenNow: boolean | null;
+}
+
+export interface BucketBreakdown {
+  total: number;
+  reasons: { reason: string; n: number }[];
+}
+
+export interface NotSentBreakdown {
+  /** Skips for unrecognised reasons and failures. */
+  problems: BucketBreakdown;
+  /** exit:*, superseded, replies, completed ... the engine ending a row on purpose. */
+  normalExits: BucketBreakdown;
+  /** Rows held or cancelled by hand. */
+  holds: BucketBreakdown;
+  /** Rows skipped because their step is switched off. */
+  stepOff: BucketBreakdown;
+}
+
+export interface C11Info {
+  /** Queued rows the engine deferred (seq_outreach.delay_reason set). */
+  deferred: number;
+  /** Deferred rows whose reason is one of seq_settings.conversation_bridge_reasons. */
+  deferredForBridge: number;
+  /** Rows held or cancelled by hand in the 12-week window. */
+  held12w: number;
+  /** Channel-scoped reply stops (seq_channel_stops): active now / all time, per channel. */
+  channelStops: { channel: string; active: number; total: number }[];
+  /** Bridge opener will be used: seq_settings.conversation_bridge_enabled AND an approved+active opener exists. */
+  bridgeApplies: boolean;
+}
 
 export interface CampaignRow {
   id: string;
@@ -36,11 +108,14 @@ export interface CampaignRow {
   group: string;
   source: string;
   manual: boolean;
+  /** false for rows listed but with no data source behind them yet. */
+  wired: boolean;
   status: CampaignStatus;
   statusReason: string;
   lastRealSendAt: string | null;
   sendsVisible: boolean;
   real12w: number | null;
+  /** Real problems only (seq: failures + unrecognised skips; other sources: their own failed/skipped counts). */
   notSent12w: number;
   stepOff12w: number;
   /** All-time real sends (seq rows only; null where not tracked). */
@@ -49,20 +124,51 @@ export interface CampaignRow {
   duePast: number | null;
   /** Rows queued/pending with a send time in the future. */
   upcoming: number | null;
+  /** Real sends since midnight Central. */
+  sentToday: number | null;
+  /** Real sends in the last 7 days. */
+  sent7d: number | null;
+  /** Due within the last 24 hours and not yet sent. */
+  dueNow: number | null;
+  /** Past due by more than 24 hours and still not sent. */
+  overdue24h: number | null;
+  /** Next scheduled send time (ISO) and the Central date it falls on, with how many rows go that day. */
+  nextAt: string | null;
+  nextDay: string | null;
+  nextDayCount: number | null;
   notSentLabel: string;
   weekly: WeekCount[];
   issues: string[];
   working: string[];
+  engine?: SeqEngineInfo;
+  breakdown?: NotSentBreakdown;
+  c11?: C11Info;
 }
 
 export interface WorkerRow {
   service: string;
   label: string;
   version: string | null;
+  status: string | null;
   mode: string | null;
   lastBeatAt: string | null;
+  /** How often it is meant to beat, and how long without a beat counts as stale. */
+  beatEveryS: number;
+  staleAfterS: number;
   stale: boolean;
   detail: Record<string, number | null>;
+}
+
+export interface EngineSettingsInfo {
+  sendEnabled: boolean | null;
+  conversationBridgeEnabled: boolean | null;
+  conversationBridgeReasons: string[];
+  dailyCap: Record<string, number> | null;
+  jnActionsEnabled: boolean | null;
+  jnTaskRunnerEnabled: boolean | null;
+  bridgeOpeners: { key: string; channel: string; approved: boolean; active: boolean; note: string | null }[];
+  /** The opener the worker would use: approved AND active. */
+  activeOpener: string | null;
 }
 
 function num(v: unknown): number {
@@ -126,10 +232,14 @@ export async function GET() {
 
     const [
       seqCampaigns,
-      seqWeekly,
+      seqFacts,
       seqTotals,
-      seqReasons,
+      seqNext,
+      seqDeferred,
+      seqStops,
       seqEnroll,
+      engineSettings,
+      bridgeOpeners,
       heartbeats,
       jnDay0Weekly,
       jnDay0Totals,
@@ -141,7 +251,6 @@ export async function GET() {
       rvWeekly,
       rvTotals,
       legacyReview,
-      hatch,
       mainTexts,
     ] = await Promise.all([
       query<{
@@ -150,65 +259,94 @@ export async function GET() {
         owner_bot: string | null;
         enabled: boolean;
         send_live: boolean;
+        live_guard: string | null;
         off_reason: string | null;
         steps_total: number;
         steps_enabled: number;
+        window_open: boolean | null;
       }>(
         `SELECT c.key, c.name, c.owner_bot, c.enabled,
                 COALESCE((c.settings->>'send_live')::boolean, false) AS send_live,
+                c.settings->>'live_guard' AS live_guard,
                 c.settings->>'off_reason' AS off_reason,
                 (SELECT count(*) FROM public.seq_campaign_steps s WHERE s.campaign_key = c.key)::int AS steps_total,
-                (SELECT count(*) FROM public.seq_campaign_steps s WHERE s.campaign_key = c.key AND s.step_enabled)::int AS steps_enabled
+                (SELECT count(*) FROM public.seq_campaign_steps s WHERE s.campaign_key = c.key AND s.step_enabled)::int AS steps_enabled,
+                (public.seq_clamp_send_at(now(), c.send_window) = now()) AS window_open
            FROM public.seq_campaigns c
           ORDER BY c.key`,
       ),
-      // Real = has sent_at (or status 'sent'). Not sent = due and skipped/cancelled,
-      // or still queued past its send time (that is how shadow mode leaves a row).
-      // Real = sent_at set OR status 'sent' (provider_message_id is never populated).
-      // Step off = skipped because the step is switched off: a config choice, shown separately, never "broken".
-      // Not sent = other skips/cancels, or still queued past its send time (how shadow mode leaves a row).
-      query<WeekRow>(
-        `SELECT o.campaign_key AS key, ${wk("COALESCE(o.sent_at, o.send_at)")} AS wk,
-                count(*) FILTER (WHERE o.sent_at IS NOT NULL OR o.status = 'sent')::int AS real,
-                count(*) FILTER (WHERE o.sent_at IS NULL AND o.status <> 'sent'
-                                   AND COALESCE(o.skip_reason, '') <> 'step_disabled'
-                                   AND (o.status IN ('skipped','cancelled','failed') OR (o.status = 'queued' AND o.send_at < now())))::int AS not_sent,
-                count(*) FILTER (WHERE o.sent_at IS NULL AND o.status = 'skipped' AND o.skip_reason = 'step_disabled')::int AS step_off
+      // One row per (week, status, skip_reason, sent?) from the start of the 12-week window onward (exits dated
+      // later than today count too: a queued row that is cancelled keeps its original send time). Bucketing into real /
+      // normal exit / hold / step off / problem happens in classify.ts so the rules are unit-tested.
+      query<OutreachFactRow & { key: string }>(
+        `SELECT o.campaign_key AS key, ${wk("COALESCE(o.sent_at, o.send_at)")} AS wk, o.status, o.skip_reason,
+                (o.sent_at IS NOT NULL) AS sent, count(*)::int AS n
            FROM public.seq_outreach o
-           LEFT JOIN public.jobs j ON j.jnid = o.job_jnid
-          WHERE ${SEQ_NOT_TEST}
-            AND COALESCE(o.sent_at, o.send_at) >= ${WINDOW_START} AND COALESCE(o.sent_at, o.send_at) <= now()
-          GROUP BY 1, 2`,
+           ${SEQ_JOINS("o")}
+          WHERE ${SEQ_NOT_TEST} AND o.status <> 'queued'
+            AND COALESCE(o.sent_at, o.send_at) >= ${WINDOW_START}
+          GROUP BY 1, 2, 3, 4, 5`,
       ),
       query<{
         key: string;
         last_sent: Date | null;
         sent_all_time: number;
+        sent_today: number;
+        sent_7d: number;
         real_recent: number;
         failed_recent: number;
         queued_past_due: number;
+        due_now: number;
+        overdue_24h: number;
         upcoming: number;
-        test_rows: number;
+        next_at: Date | null;
+        deferred: number;
+        excluded_rows: number;
       }>(
         `SELECT o.campaign_key AS key,
                 max(o.sent_at) FILTER (WHERE ${SEQ_NOT_TEST}) AS last_sent,
-                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND (o.sent_at IS NOT NULL OR o.status = 'sent'))::int AS sent_all_time,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND ${SEQ_REAL})::int AS sent_all_time,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.sent_at IS NOT NULL AND ${ctDay("o.sent_at")})::int AS sent_today,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.sent_at >= now() - interval '7 days')::int AS sent_7d,
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.sent_at >= ${RECENT})::int AS real_recent,
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'failed' AND o.send_at >= ${RECENT})::int AS failed_recent,
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now())::int AS queued_past_due,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now() AND o.send_at >= now() - interval '24 hours')::int AS due_now,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now() - interval '24 hours')::int AS overdue_24h,
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at >= now())::int AS upcoming,
-                count(*) FILTER (WHERE NOT (${SEQ_NOT_TEST}))::int AS test_rows
+                min(o.send_at) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at >= now()) AS next_at,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.delay_reason IS NOT NULL)::int AS deferred,
+                count(*) FILTER (WHERE ${seqExcluded("o")})::int AS excluded_rows
            FROM public.seq_outreach o
-           LEFT JOIN public.jobs j ON j.jnid = o.job_jnid
+           ${SEQ_JOINS("o")}
           GROUP BY 1`,
       ),
-      query<{ key: string; reason: string; n: number }>(
-        `SELECT o.campaign_key AS key, COALESCE(o.skip_reason, o.status) AS reason, count(*)::int AS n
+      // Upcoming queued rows per CT day, so "next scheduled" can show the date and how many go that day.
+      query<{ key: string; d: string; n: number }>(
+        `SELECT o.campaign_key AS key, to_char(o.send_at AT TIME ZONE '${TZ}', 'YYYY-MM-DD') AS d, count(*)::int AS n
            FROM public.seq_outreach o
-           LEFT JOIN public.jobs j ON j.jnid = o.job_jnid
-          WHERE ${SEQ_NOT_TEST}
-            AND o.status IN ('skipped','cancelled') AND COALESCE(o.skip_reason, '') <> 'step_disabled'
-            AND o.send_at >= ${WINDOW_START} AND o.send_at <= now()
+           ${SEQ_JOINS("o")}
+          WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at >= now()
+          GROUP BY 1, 2`,
+      ),
+      // Queued rows that C11 deferred (delay_reason set), by reason.
+      query<{ key: string; reason: string; n: number }>(
+        `SELECT o.campaign_key AS key, o.delay_reason AS reason, count(*)::int AS n
+           FROM public.seq_outreach o
+           ${SEQ_JOINS("o")}
+          WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.delay_reason IS NOT NULL
+          GROUP BY 1, 2`,
+      ),
+      // Channel-scoped reply stops. "Active" mirrors seq_channel_stopped(): not cleared, and created since the
+      // job's last status change.
+      query<{ key: string; channel: string; active: number; total: number }>(
+        `SELECT s.campaign_key AS key, s.channel,
+                count(*) FILTER (WHERE s.cleared_at IS NULL
+                                   AND s.created_at >= COALESCE(to_timestamp(NULLIF(j.jn_date_status_change, 0)), '-infinity'::timestamptz))::int AS active,
+                count(*)::int AS total
+           FROM public.seq_channel_stops s
+           ${SEQ_JOINS("s")}
+          WHERE NOT COALESCE(${seqExcluded("s")}, false)
           GROUP BY 1, 2`,
       ),
       query<{ key: string; active: number; enrolled_12w: number }>(
@@ -216,14 +354,26 @@ export async function GET() {
                 count(*) FILTER (WHERE e.state = 'active')::int AS active,
                 count(*) FILTER (WHERE e.entered_at >= ${WINDOW_START})::int AS enrolled_12w
            FROM public.seq_enrollments e
-           LEFT JOIN public.jobs j ON j.jnid = e.job_jnid
-          WHERE ${SEQ_NOT_TEST}
+           ${SEQ_JOINS("e")}
+          WHERE NOT COALESCE(${seqExcluded("e")}, false)
           GROUP BY 1`,
+      ),
+      // Engine-wide switches. Whitelisted keys only (the table also holds a token hash and templates).
+      query<{ key: string; value: unknown; updated_at: Date | null }>(
+        `SELECT key, value, updated_at FROM public.seq_settings
+          WHERE key IN ('send_enabled', 'conversation_bridge_enabled', 'conversation_bridge_reasons', 'daily_cap',
+                        'jn_actions_enabled', 'jn_task_runner_enabled')`,
+      ),
+      // Bridge openers: key/channel/flags/label only. The opener text (body) never leaves the database.
+      query<{ key: string; channel: string; approved: boolean; active: boolean; note: string | null }>(
+        `SELECT key, channel, approved, active, note FROM public.seq_bridge_openers ORDER BY key`,
       ),
       query<{
         service: string;
         version: string | null;
+        status: string | null;
         last_beat_at: Date | null;
+        last_ok_at: Date | null;
         expected_interval_s: number | null;
         mode: string | null;
         due: number | null;
@@ -233,13 +383,13 @@ export async function GET() {
         held: number | null;
         delivered: number | null;
       }>(
-        `SELECT service, version, last_beat_at, expected_interval_s,
+        `SELECT service, version, status, last_beat_at, last_ok_at, expected_interval_s,
                 detail->>'mode' AS mode,
                 (detail->>'due')::int AS due, (detail->>'sent')::int AS sent,
                 (detail->>'shadow')::int AS shadow, (detail->>'errors')::int AS errors,
                 (detail->>'held')::int AS held, (detail->>'delivered')::int AS delivered
            FROM public.service_heartbeats
-          WHERE service IN ('mac-mini:seq-send-worker', 'mac-mini:review-system')`,
+          WHERE service IN ('mac-mini:seq-send-worker', 'mac-mini:seq-worker-watchdog', 'supabase:seq-engine-deadman', 'mac-mini:review-system')`,
       ),
       // JobNimbus automation Day 0 claim email. activity_date stores CT wall-clock time
       // tagged +00, so re-read it as CT. Sends to an internal maverickexteriors address are tests.
@@ -255,7 +405,7 @@ export async function GET() {
                 count(*) FILTER (WHERE internal)::int AS tests
            FROM a WHERE sent_at >= ${WINDOW_START} GROUP BY 2`,
       ),
-      query<{ last_sent: Date | null; real_recent: number }>(
+      query<{ last_sent: Date | null; real_recent: number; sent_today: number; sent_7d: number }>(
         `WITH a AS (
            SELECT ((activity_date AT TIME ZONE 'UTC') AT TIME ZONE '${TZ}') AS sent_at,
                   content ~* 'to:[^\\n]{0,80}@maverickexteriors' AS internal
@@ -263,7 +413,9 @@ export async function GET() {
             WHERE performed_by_name = 'Automation (Job)' AND deleted_at IS NULL
               AND (subject ILIKE '%claim number matters%' OR content ILIKE '%why the claim number matters%'))
          SELECT max(sent_at) FILTER (WHERE NOT internal) AS last_sent,
-                count(*) FILTER (WHERE NOT internal AND sent_at >= ${RECENT})::int AS real_recent
+                count(*) FILTER (WHERE NOT internal AND sent_at >= ${RECENT})::int AS real_recent,
+                count(*) FILTER (WHERE NOT internal AND ${ctDay("sent_at")})::int AS sent_today,
+                count(*) FILTER (WHERE NOT internal AND sent_at >= now() - interval '7 days')::int AS sent_7d
            FROM a`,
       ),
       query<WeekRow>(
@@ -286,7 +438,11 @@ export async function GET() {
         failed_recent: number;
         stuck_sending: number;
         pending_past_due: number;
+        overdue_24h: number;
         upcoming: number;
+        next_at: Date | null;
+        sent_today: number;
+        sent_7d: number;
       }>(
         `WITH s AS (
            SELECT CASE WHEN outreach_type LIKE 'appt\\_%' THEN 'appt_reminders'
@@ -299,7 +455,11 @@ export async function GET() {
                 count(*) FILTER (WHERE status = 'failed' AND scheduled_for >= ${RECENT})::int AS failed_recent,
                 count(*) FILTER (WHERE status = 'sending' AND updated_at < now() - interval '1 hour')::int AS stuck_sending,
                 count(*) FILTER (WHERE status = 'pending' AND scheduled_for < now() - interval '1 hour')::int AS pending_past_due,
-                count(*) FILTER (WHERE status = 'pending' AND scheduled_for >= now())::int AS upcoming
+                count(*) FILTER (WHERE status = 'pending' AND scheduled_for < now() - interval '24 hours')::int AS overdue_24h,
+                count(*) FILTER (WHERE status = 'pending' AND scheduled_for >= now())::int AS upcoming,
+                min(scheduled_for) FILTER (WHERE status = 'pending' AND scheduled_for >= now()) AS next_at,
+                count(*) FILTER (WHERE status = 'sent' AND ${ctDay("sent_at")})::int AS sent_today,
+                count(*) FILTER (WHERE status = 'sent' AND sent_at >= now() - interval '7 days')::int AS sent_7d
            FROM s GROUP BY 1`,
       ),
       // Per outreach_type problem counts: failures/dry-runs in the window, plus stuck rows of any age.
@@ -335,6 +495,8 @@ export async function GET() {
         stuck_queued: number;
         failed_total: number;
         bounced_total: number;
+        sent_today: number;
+        sent_7d: number;
       }>(
         `SELECT campaign_slug AS key,
                 max(sent_at) FILTER (WHERE status NOT IN ('failed','queued')) AS last_sent,
@@ -342,7 +504,9 @@ export async function GET() {
                 count(*) FILTER (WHERE status = 'failed' AND created_at >= ${RECENT})::int AS failed_recent,
                 count(*) FILTER (WHERE status = 'queued' AND created_at < now() - interval '1 hour')::int AS stuck_queued,
                 count(*) FILTER (WHERE status = 'failed')::int AS failed_total,
-                count(*) FILTER (WHERE status = 'bounced')::int AS bounced_total
+                count(*) FILTER (WHERE status = 'bounced')::int AS bounced_total,
+                count(*) FILTER (WHERE sent_at IS NOT NULL AND status NOT IN ('failed','queued') AND ${ctDay("sent_at")})::int AS sent_today,
+                count(*) FILTER (WHERE sent_at >= now() - interval '7 days' AND status NOT IN ('failed','queued'))::int AS sent_7d
            FROM public.campaign_outbound_messages GROUP BY 1`,
       ),
       // Review system: real touches from rv_sends / rv_member_steps / rv_reply_sends.
@@ -367,6 +531,8 @@ export async function GET() {
         last_sent: Date | null;
         real_recent: number;
         shadow_rows_12w: number;
+        sent_today: number;
+        sent_7d: number;
       }>(
         `WITH real AS (
            SELECT sent_at FROM public.rv_sends WHERE sent_at IS NOT NULL
@@ -376,7 +542,9 @@ export async function GET() {
                 (SELECT updated_at FROM public.rv_settings WHERE key = 'send_enabled') AS send_enabled_updated,
                 (SELECT max(sent_at) FROM real) AS last_sent,
                 (SELECT count(*) FROM real WHERE sent_at >= ${RECENT})::int AS real_recent,
-                (SELECT count(*) FROM public.rv_shadow_log WHERE at >= ${WINDOW_START})::int AS shadow_rows_12w`,
+                (SELECT count(*) FROM public.rv_shadow_log WHERE at >= ${WINDOW_START})::int AS shadow_rows_12w,
+                (SELECT count(*) FROM real WHERE ${ctDay("sent_at")})::int AS sent_today,
+                (SELECT count(*) FROM real WHERE sent_at >= now() - interval '7 days')::int AS sent_7d`,
       ),
       query<WeekRow & { last_sent: Date | null }>(
         `SELECT 'legacy_google_review' AS key, ${wk("last_asked_at")} AS wk, count(*)::int AS real, 0 AS not_sent,
@@ -386,20 +554,6 @@ export async function GET() {
           GROUP BY 2
          UNION ALL
          SELECT 'legacy_google_review', NULL, 0, 0, (SELECT max(last_asked_at) FROM public.google_review_requests)`,
-      ),
-      // Hatch: only enrollment webhooks reach us; outbound messages are not visible.
-      query<WeekRow & { last_event: Date | null; total: number }>(
-        `SELECT 'hatch' AS key, ${wk("COALESCE(occurred_at, received_at)")} AS wk, NULL::int AS real,
-                count(*)::int AS not_sent,
-                (SELECT max(COALESCE(occurred_at, received_at)) FROM public.hatch_webhook_events WHERE event_type = 'contact.in_campaign') AS last_event,
-                (SELECT count(*) FROM public.hatch_webhook_events WHERE event_type = 'contact.in_campaign')::int AS total
-           FROM public.hatch_webhook_events
-          WHERE event_type = 'contact.in_campaign' AND COALESCE(occurred_at, received_at) >= ${WINDOW_START}
-          GROUP BY 2
-         UNION ALL
-         SELECT 'hatch', NULL, NULL, 0,
-                (SELECT max(COALESCE(occurred_at, received_at)) FROM public.hatch_webhook_events WHERE event_type = 'contact.in_campaign'),
-                (SELECT count(*) FROM public.hatch_webhook_events WHERE event_type = 'contact.in_campaign')::int`,
       ),
       // Maverick Main line (Quo PN9crfj67P) outbound texts. Manual follow-ups are found by phrase match
       // (a lower bound). Message bodies never leave this query.
@@ -422,37 +576,71 @@ export async function GET() {
     ]);
 
     // ---------- Workers ----------
-    const workers: WorkerRow[] = heartbeats.map((h) => ({
-      service: h.service,
-      label:
-        h.service === "mac-mini:seq-send-worker"
-          ? "Seq send worker (Mac mini) · drives the seq campaigns"
-          : "Review system (Mac mini) · drives the Review-request row only",
-      version: h.version,
-      mode: h.mode,
-      lastBeatAt: iso(h.last_beat_at),
-      stale: isHeartbeatStale(iso(h.last_beat_at), h.expected_interval_s, now),
-      detail: {
-        due: h.due,
-        sent: h.sent,
-        shadow: h.shadow,
-        errors: h.errors,
-        held: h.held,
-        delivered: h.delivered,
-      },
-    }));
+    const hbBy = new Map(heartbeats.map((h) => [h.service, h]));
+    const workers: WorkerRow[] = ENGINE_SERVICES.map((svc) => {
+      const h = hbBy.get(svc.service);
+      const lastBeat = iso(h?.last_beat_at);
+      return {
+        service: svc.service,
+        label: svc.label,
+        version: h?.version ?? null,
+        status: h?.status ?? null,
+        mode: h?.mode ?? null,
+        lastBeatAt: lastBeat,
+        beatEveryS: svc.beatEveryS,
+        staleAfterS: serviceStaleAfterS(svc),
+        stale: isServiceStale(svc, lastBeat, now),
+        detail: h
+          ? { due: h.due, sent: h.sent, shadow: h.shadow, errors: h.errors, held: h.held, delivered: h.delivered }
+          : ({} as Record<string, number | null>),
+      };
+    });
     const seqWorker = workers.find((w) => w.service === "mac-mini:seq-send-worker");
-    const rvWorker = workers.find((w) => w.service === "mac-mini:review-system");
+    const rvRaw = hbBy.get("mac-mini:review-system");
+    const rvWorker = rvRaw
+      ? {
+          stale: isHeartbeatStale(iso(rvRaw.last_beat_at), rvRaw.expected_interval_s, now),
+          mode: rvRaw.mode,
+        }
+      : undefined;
     const seqHb = seqWorker ? { stale: seqWorker.stale, mode: seqWorker.mode } : { stale: true, mode: null };
-    const rvHb = rvWorker ? { stale: rvWorker.stale, mode: rvWorker.mode } : { stale: true, mode: null };
+    const rvHb = rvWorker ?? { stale: true, mode: null };
+
+    // ---------- Engine-wide settings ----------
+    const setting = (k: string): unknown => engineSettings.find((r) => r.key === k)?.value;
+    const asBool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+    const bridgeReasons = Array.isArray(setting("conversation_bridge_reasons"))
+      ? (setting("conversation_bridge_reasons") as unknown[]).map(String)
+      : [];
+    const dailyCapRaw = setting("daily_cap");
+    const activeOpenerRow = bridgeOpeners.find((o) => o.approved && o.active);
+    const engine: EngineSettingsInfo = {
+      sendEnabled: asBool(setting("send_enabled")),
+      conversationBridgeEnabled: asBool(setting("conversation_bridge_enabled")),
+      conversationBridgeReasons: bridgeReasons,
+      dailyCap:
+        dailyCapRaw && typeof dailyCapRaw === "object"
+          ? Object.fromEntries(Object.entries(dailyCapRaw as Record<string, unknown>).map(([k, v]) => [k, num(v)]))
+          : null,
+      jnActionsEnabled: asBool(setting("jn_actions_enabled")),
+      jnTaskRunnerEnabled: asBool(setting("jn_task_runner_enabled")),
+      bridgeOpeners: bridgeOpeners.map((o) => ({
+        key: o.key,
+        channel: o.channel,
+        approved: o.approved,
+        active: o.active,
+        note: o.note,
+      })),
+      activeOpener: activeOpenerRow?.key ?? null,
+    };
 
     const campaigns: CampaignRow[] = [];
+    type Derived = "status" | "statusReason" | "real12w" | "notSent12w" | "stepOff12w";
+    type Optional =
+      | "wired" | "sentAllTime" | "duePast" | "upcoming" | "sentToday" | "sent7d" | "dueNow" | "overdue24h"
+      | "nextAt" | "nextDay" | "nextDayCount" | "engine" | "breakdown" | "c11";
     const push = (
-      base: Omit<
-        CampaignRow,
-        "status" | "statusReason" | "real12w" | "notSent12w" | "stepOff12w" | "sentAllTime" | "duePast" | "upcoming"
-      > &
-        Partial<Pick<CampaignRow, "sentAllTime" | "duePast" | "upcoming">>,
+      base: Omit<CampaignRow, Derived | Optional> & Partial<Pick<CampaignRow, Optional>>,
       status: Omit<StatusInput, "lastRealSendAt" | "now" | "queuedPastDue"> & { queuedPastDue?: number },
     ) => {
       const real12w = base.sendsVisible ? sum(base.weekly, "real") : null;
@@ -466,9 +654,17 @@ export async function GET() {
       });
       if (status.heartbeat?.stale) base.issues.unshift("Worker heartbeat is stale.");
       campaigns.push({
+        wired: true,
         sentAllTime: null,
         duePast: null,
         upcoming: null,
+        sentToday: null,
+        sent7d: null,
+        dueNow: null,
+        overdue24h: null,
+        nextAt: null,
+        nextDay: null,
+        nextDayCount: null,
         ...base,
         status: s.status,
         statusReason: s.reason,
@@ -479,36 +675,84 @@ export async function GET() {
     };
 
     // ---------- Seq engine campaigns ----------
-    const seqW = groupWeeks(seqWeekly);
+    const seqF = new Map<string, (OutreachFactRow & { key: string })[]>();
+    for (const r of seqFacts) {
+      const list = seqF.get(r.key) ?? [];
+      list.push(r);
+      seqF.set(r.key, list);
+    }
     const seqT = new Map(seqTotals.map((r) => [r.key, r]));
     const seqE = new Map(seqEnroll.map((r) => [r.key, r]));
+    const bridgeOn = engine.conversationBridgeEnabled === true && engine.activeOpener !== null;
     for (const c of seqCampaigns) {
-      const weekly = fillWeeks(weekKeys, seqW.get(c.key) ?? []);
+      const facts = seqF.get(c.key) ?? [];
+      const totals: BucketTotals = emptyBuckets();
+      const weekRows = new Map<string, WeekRow & { normal_exit: number; hold: number }>();
+      for (const f of facts) {
+        const bucket = classifyOutreach({ status: f.status, skipReason: f.skip_reason, sentAt: f.sent ? 1 : null });
+        addToBuckets(totals, bucket, f.n);
+        if (!f.wk) continue;
+        const w = weekRows.get(f.wk) ?? { key: c.key, wk: f.wk, real: 0, not_sent: 0, step_off: 0, normal_exit: 0, hold: 0 };
+        if (bucket === "real") w.real = (w.real ?? 0) + f.n;
+        else if (bucket === "problem") w.not_sent = (w.not_sent ?? 0) + f.n;
+        else if (bucket === "step_off") w.step_off = (w.step_off ?? 0) + f.n;
+        else if (bucket === "normal_exit") w.normal_exit += f.n;
+        else if (bucket === "hold") w.hold += f.n;
+        weekRows.set(f.wk, w);
+      }
+      const weekly = fillWeeks(weekKeys, [...weekRows.values()]);
+      const breakdown: NotSentBreakdown = {
+        problems: { total: totals.problem, reasons: topReasonList(facts, "problem") },
+        normalExits: { total: totals.normalExit, reasons: topReasonList(facts, "normal_exit") },
+        holds: { total: totals.hold, reasons: topReasonList(facts, "hold") },
+        stepOff: { total: totals.stepOff, reasons: topReasonList(facts, "step_off") },
+      };
       const t = seqT.get(c.key);
       const e = seqE.get(c.key);
-      const reasons = seqReasons.filter((r) => r.key === c.key);
       const issues: string[] = [];
       const working: string[] = [];
-      const config: StatusInput["config"] =
-        !c.enabled || c.steps_enabled === 0 ? "off" : c.send_live ? "on" : "shadow";
-      if (c.off_reason && config === "off") issues.push(`Off: ${c.off_reason}`);
-      if (config === "off" && c.enabled && c.steps_enabled === 0) issues.push("All steps are disabled.");
-      if (config !== "off" && c.steps_enabled < c.steps_total)
+      const effective = seqEffectiveState({ enabled: c.enabled, sendLive: c.send_live, stepsEnabled: c.steps_enabled });
+      const config: StatusInput["config"] = effective === "off" ? "off" : effective === "live" ? "on" : "shadow";
+      if (effective === "off") {
+        issues.push(
+          `OFF: enabled = false${c.send_live ? " (send_live is true, but enabled wins, so nothing sends)" : ""}.${c.off_reason ? ` ${c.off_reason}` : ""}`,
+        );
+        if (c.enabled && c.steps_enabled === 0) issues.push("All steps are disabled.");
+      } else if (c.steps_enabled < c.steps_total) {
         issues.push(`${c.steps_total - c.steps_enabled} of ${c.steps_total} steps disabled.`);
-      const stepOff = sum(weekly, "stepOff");
+      }
       if (t?.queued_past_due)
         issues.push(
           config === "shadow"
             ? `${t.queued_past_due} row(s) came due and are held in shadow (queued past send time).`
-            : `${t.queued_past_due} queued row(s) past their send time.`,
+            : `${t.queued_past_due} queued row(s) past their send time${c.window_open === false ? " (send window is closed right now)" : ""}.`,
         );
-      if (stepOff) issues.push(`Skipped: step off ${stepOff} (12 wk). Config choice, not a send failure.`);
-      if (reasons.length) issues.push(`Top skip/cancel reasons (12 wk): ${topReasons(reasons)}.`);
-      if (!t?.sent_all_time && (sum(weekly, "notSent") > 0 || num(t?.queued_past_due) > 0))
+      if (t?.overdue_24h) issues.push(`${t.overdue_24h} row(s) overdue by more than 24 hours.`);
+      if (breakdown.problems.total)
+        issues.push(
+          `Real problems (12 wk): ${breakdown.problems.total}${breakdown.problems.reasons.length ? ` (${breakdown.problems.reasons.map((r) => `${r.reason} ${r.n}`).join(", ")})` : ""}.`,
+        );
+      if (!t?.sent_all_time && (breakdown.problems.total > 0 || num(t?.queued_past_due) > 0))
         issues.push("Has never delivered a message.");
       if (e?.enrolled_12w) working.push(`${e.enrolled_12w} enrolled in 12 weeks, ${e.active} active now.`);
-      if (t?.upcoming) working.push(`${t.upcoming} queued row(s) coming due.`);
-      if (t?.test_rows) working.push(`${t.test_rows} test-job row(s) excluded from all counts.`);
+      if (breakdown.normalExits.total)
+        working.push(
+          `Normal exits (12 wk): ${breakdown.normalExits.total}, the engine ending rows on purpose${breakdown.normalExits.reasons.length ? ` (${breakdown.normalExits.reasons.slice(0, 4).map((r) => `${r.reason} ${r.n}`).join(", ")})` : ""}.`,
+        );
+      if (breakdown.stepOff.total) working.push(`Skipped, step off (12 wk): ${breakdown.stepOff.total}. A setting, not a failure.`);
+      if (t?.excluded_rows) working.push(`${t.excluded_rows} row(s) on engine-excluded jobs left out of all counts.`);
+
+      const next = seqNext.filter((r) => r.key === c.key).sort((a, b) => a.d.localeCompare(b.d))[0];
+      const deferredRows = seqDeferred.filter((r) => r.key === c.key);
+      const c11: C11Info = {
+        deferred: num(t?.deferred),
+        deferredForBridge: deferredRows.filter((r) => bridgeReasons.includes(r.reason)).reduce((a, r) => a + num(r.n), 0),
+        held12w: totals.hold,
+        channelStops: seqStops
+          .filter((r) => r.key === c.key)
+          .map((r) => ({ channel: r.channel, active: num(r.active), total: num(r.total) })),
+        bridgeApplies: bridgeOn,
+      };
       push(
         {
           id: `seq:${c.key}`,
@@ -518,13 +762,33 @@ export async function GET() {
           manual: false,
           lastRealSendAt: iso(t?.last_sent),
           sendsVisible: true,
-          notSentLabel: "shadow / skipped / cancelled",
+          notSentLabel: "real problems",
           weekly,
           issues,
           working,
           sentAllTime: num(t?.sent_all_time),
           duePast: num(t?.queued_past_due),
           upcoming: num(t?.upcoming),
+          sentToday: num(t?.sent_today),
+          sent7d: num(t?.sent_7d),
+          dueNow: num(t?.due_now),
+          overdue24h: num(t?.overdue_24h),
+          nextAt: iso(t?.next_at),
+          nextDay: next?.d ?? null,
+          nextDayCount: next ? num(next.n) : null,
+          engine: {
+            enabled: c.enabled,
+            sendLive: c.send_live,
+            liveGuard: c.live_guard,
+            guardLabel: describeLiveGuard(c.key, c.live_guard),
+            effective,
+            offReason: c.off_reason,
+            stepsEnabled: c.steps_enabled,
+            stepsTotal: c.steps_total,
+            windowOpenNow: c.window_open,
+          },
+          breakdown,
+          c11,
         },
         {
           config,
@@ -561,6 +825,8 @@ export async function GET() {
         },
         { config: "inferred", realRecent: num(t?.real_recent), failedRecent: 0 },
       );
+      campaigns[campaigns.length - 1].sentToday = num(t?.sent_today);
+      campaigns[campaigns.length - 1].sent7d = num(t?.sent_7d);
     }
 
     // ---------- Main-line manual texts ----------
@@ -642,6 +908,8 @@ export async function GET() {
           failedRecent: 0,
         },
       );
+      campaigns[campaigns.length - 1].sentToday = num(t?.sent_today);
+      campaigns[campaigns.length - 1].sent7d = num(t?.sent_7d);
     }
     {
       const rows = legacyReview.filter((r) => r.wk);
@@ -691,6 +959,10 @@ export async function GET() {
             working: [],
             duePast: t.pending_past_due,
             upcoming: t.upcoming,
+            sentToday: num(t.sent_today),
+            sent7d: num(t.sent_7d),
+            overdue24h: num(t.overdue_24h),
+            nextAt: iso(t.next_at),
           },
           { config: "inferred", realRecent: t.real_recent, failedRecent: t.failed_recent },
         );
@@ -723,73 +995,34 @@ export async function GET() {
             weekly: fillWeeks(weekKeys, w.get(t.key) ?? []),
             issues,
             working: [],
+            sentToday: num(t.sent_today),
+            sent7d: num(t.sent_7d),
           },
           { config: "inferred", realRecent: t.real_recent, failedRecent: t.failed_recent },
         );
       }
     }
 
-    // ---------- Hatch ----------
-    {
-      const rows = hatch.filter((r) => r.wk);
-      const meta = hatch.find((r) => !r.wk);
-      const issues = ["Hatch sends are not visible: Hatch posts no outbound-message webhooks."];
-      const lastEvent = iso(meta?.last_event);
-      if (lastEvent) {
-        const days = Math.floor((Date.now() - Date.parse(lastEvent)) / 86_400_000);
-        if (days > 7) issues.push(`No enrollment events in ${days} days.`);
-      }
-      push(
-        {
-          id: "hatch:campaigns",
-          name: "Hatch campaigns (Speed To Lead etc.)",
-          group: "Lead follow-up (Hatch)",
-          source: "hatch_webhook_events (contact.in_campaign enrollments only)",
-          manual: false,
-          lastRealSendAt: null,
-          sendsVisible: false,
-          notSentLabel: "enrollments",
-          weekly: fillWeeks(weekKeys, rows, { realVisible: false }),
-          issues,
-          working: meta?.total ? [`${meta.total} enrollment event(s) all-time.`] : [],
-        },
-        { config: "not_visible", realRecent: 0, failedRecent: 0 },
-      );
-    }
-
     // ---------- Campaigns outside seq_campaigns with no read-only source wired yet ----------
-    for (const u of [
-      {
-        id: "unwired:speed_to_lead",
-        name: "Speed to Lead",
-        group: "Lead follow-up (Hatch)",
-        note: "Runs in Hatch; only its enrollment webhooks reach Supabase (see the Hatch row). No send source wired yet.",
-      },
+    // Hatch rows ("Hatch campaigns", "Speed to Lead (Hatch)") were removed: Hatch is out (Jack, Dec 8).
+    push(
       {
         id: "unwired:insurance_denial",
         name: "Insurance Denial",
         group: "Insurance follow-up",
-        note: "Not in seq_campaigns and no Supabase table found for it. Source not wired yet.",
+        source: "not wired",
+        manual: false,
+        wired: false,
+        lastRealSendAt: null,
+        sendsVisible: false,
+        notSentLabel: "not tracked",
+        weekly: fillWeeks(weekKeys, [], { realVisible: false }),
+        issues: ["Not wired: not in seq_campaigns and no Supabase table records its sends yet."],
+        working: [],
       },
-    ]) {
-      push(
-        {
-          id: u.id,
-          name: u.name,
-          group: u.group,
-          source: "source not wired yet",
-          manual: false,
-          lastRealSendAt: null,
-          sendsVisible: false,
-          notSentLabel: "not tracked",
-          weekly: fillWeeks(weekKeys, [], { realVisible: false }),
-          issues: [u.note],
-          working: [],
-        },
-        { config: "not_visible", realRecent: 0, failedRecent: 0 },
-      );
-      campaigns[campaigns.length - 1].statusReason = "Unknown: source not wired yet.";
-    }
+      { config: "not_visible", realRecent: 0, failedRecent: 0 },
+    );
+    campaigns[campaigns.length - 1].statusReason = "Not wired: no data source for its sends yet.";
 
     const summary = campaigns.reduce(
       (acc, c) => ({ ...acc, [c.status]: (acc[c.status] ?? 0) + 1 }),
@@ -803,6 +1036,7 @@ export async function GET() {
         timezone: TZ,
         weeks: weekKeys,
         workers,
+        engine,
         summary,
         campaigns,
       },
