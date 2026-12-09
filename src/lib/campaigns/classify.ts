@@ -59,6 +59,8 @@ export function reasonLabel(status: string | null, skipReason: string | null): s
 
 export interface OutreachFactRow {
   wk: string | null;
+  /** Not sent and its send time is still in the future (e.g. a held row scheduled for next week). */
+  future?: boolean;
   status: string | null;
   skip_reason: string | null;
   sent: boolean;
@@ -132,26 +134,37 @@ export function describeLiveGuard(key: string, liveGuard: string | null): string
 export interface EngineService {
   service: string;
   label: string;
-  /** How often it is meant to beat, from its launchd/pg_cron schedule. */
-  beatEveryS: number;
 }
 
-/** Stale after 3 missed beats. Intervals: launchd StartInterval 120 s (worker), 300 s (watchdog), pg_cron every 5 min (deadman). */
+/** Services shown in the worker-health panel, in display order. */
 export const ENGINE_SERVICES: EngineService[] = [
-  { service: "mac-mini:seq-send-worker", label: "Send worker (Mac mini)", beatEveryS: 120 },
-  { service: "mac-mini:seq-worker-watchdog", label: "Worker watchdog (Mac mini)", beatEveryS: 300 },
-  { service: "supabase:seq-engine-deadman", label: "Engine dead-man check (Supabase)", beatEveryS: 300 },
+  { service: "mac-mini:seq-send-worker", label: "Send worker (Mac mini)" },
+  { service: "mac-mini:seq-worker-watchdog", label: "Worker watchdog (Mac mini)" },
+  { service: "supabase:seq-engine-deadman", label: "Engine dead-man check (Supabase)" },
+  { service: "mac-mini:review-system", label: "Review system (Mac mini)" },
 ];
 
+/** Used only when service_heartbeats.expected_interval_s is null or not positive. */
+export const DEFAULT_BEAT_INTERVAL_S = 300;
 export const SERVICE_STALE_MULTIPLIER = 3;
 
-export function serviceStaleAfterS(s: EngineService): number {
-  return s.beatEveryS * SERVICE_STALE_MULTIPLIER;
+/** The interval the database says the service should beat at (service_heartbeats.expected_interval_s). */
+export function expectedIntervalS(stored: number | null | undefined): number {
+  return stored && stored > 0 ? stored : DEFAULT_BEAT_INTERVAL_S;
 }
 
-export function isServiceStale(s: EngineService, lastBeatAt: string | null, now: Date = new Date()): boolean {
+/** Stale after 3 missed beats of the stored expected interval. */
+export function serviceStaleAfterS(stored: number | null | undefined): number {
+  return expectedIntervalS(stored) * SERVICE_STALE_MULTIPLIER;
+}
+
+export function isServiceStale(
+  stored: number | null | undefined,
+  lastBeatAt: string | null,
+  now: Date = new Date(),
+): boolean {
   if (!lastBeatAt) return true;
   const t = Date.parse(lastBeatAt);
   if (Number.isNaN(t)) return true;
-  return (now.getTime() - t) / 1000 > serviceStaleAfterS(s);
+  return (now.getTime() - t) / 1000 > serviceStaleAfterS(stored);
 }

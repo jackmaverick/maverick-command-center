@@ -4,7 +4,6 @@ import {
   chicagoWeekKeys,
   deriveCampaignStatus,
   fillWeeks,
-  isHeartbeatStale,
   LIVE_WINDOW_DAYS,
   type CampaignStatus,
   type StatusInput,
@@ -16,6 +15,7 @@ import {
   describeLiveGuard,
   emptyBuckets,
   ENGINE_SERVICES,
+  expectedIntervalS,
   isServiceStale,
   seqEffectiveState,
   serviceStaleAfterS,
@@ -83,8 +83,10 @@ export interface NotSentBreakdown {
   problems: BucketBreakdown;
   /** exit:*, superseded, replies, completed ... the engine ending a row on purpose. */
   normalExits: BucketBreakdown;
-  /** Rows held or cancelled by hand. */
+  /** Rows held or cancelled by hand, send time inside the 12-week window up to now. */
   holds: BucketBreakdown;
+  /** Held rows whose send time is still in the future ("held, upcoming"). */
+  holdsUpcoming: BucketBreakdown;
   /** Rows skipped because their step is switched off. */
   stepOff: BucketBreakdown;
 }
@@ -94,8 +96,10 @@ export interface C11Info {
   deferred: number;
   /** Deferred rows whose reason is one of seq_settings.conversation_bridge_reasons. */
   deferredForBridge: number;
-  /** Rows held or cancelled by hand in the 12-week window. */
+  /** Rows held or cancelled by hand, send time in the 12-week window up to now. */
   held12w: number;
+  /** Held rows whose send time is still in the future. */
+  heldUpcoming: number;
   /** Channel-scoped reply stops (seq_channel_stops): active now / all time, per channel. */
   channelStops: { channel: string; active: number; total: number }[];
   /** Bridge opener will be used: seq_settings.conversation_bridge_enabled AND an approved+active opener exists. */
@@ -137,6 +141,8 @@ export interface CampaignRow {
   nextDay: string | null;
   nextDayCount: number | null;
   notSentLabel: string;
+  /** Review system only: shadow decisions (distinct homeowner+step per week) in 12 weeks. Never counted as problems. */
+  shadowDecisions12w?: number;
   weekly: WeekCount[];
   issues: string[];
   working: string[];
@@ -152,8 +158,9 @@ export interface WorkerRow {
   status: string | null;
   mode: string | null;
   lastBeatAt: string | null;
-  /** How often it is meant to beat, and how long without a beat counts as stale. */
+  /** How often it is meant to beat (service_heartbeats.expected_interval_s, else 300 s), and when it counts as stale. */
   beatEveryS: number;
+  intervalSource: string;
   staleAfterS: number;
   stale: boolean;
   detail: Record<string, number | null>;
@@ -280,12 +287,12 @@ export async function GET() {
       // normal exit / hold / step off / problem happens in classify.ts so the rules are unit-tested.
       query<OutreachFactRow & { key: string }>(
         `SELECT o.campaign_key AS key, ${wk("COALESCE(o.sent_at, o.send_at)")} AS wk, o.status, o.skip_reason,
-                (o.sent_at IS NOT NULL) AS sent, count(*)::int AS n
+                (o.sent_at IS NOT NULL) AS sent, (o.sent_at IS NULL AND o.send_at > now()) AS future, count(*)::int AS n
            FROM public.seq_outreach o
            ${SEQ_JOINS("o")}
           WHERE ${SEQ_NOT_TEST} AND o.status <> 'queued'
             AND COALESCE(o.sent_at, o.send_at) >= ${WINDOW_START}
-          GROUP BY 1, 2, 3, 4, 5`,
+          GROUP BY 1, 2, 3, 4, 5, 6`,
       ),
       query<{
         key: string;
@@ -580,6 +587,7 @@ export async function GET() {
     const workers: WorkerRow[] = ENGINE_SERVICES.map((svc) => {
       const h = hbBy.get(svc.service);
       const lastBeat = iso(h?.last_beat_at);
+      const stored = h?.expected_interval_s ?? null;
       return {
         service: svc.service,
         label: svc.label,
@@ -587,24 +595,19 @@ export async function GET() {
         status: h?.status ?? null,
         mode: h?.mode ?? null,
         lastBeatAt: lastBeat,
-        beatEveryS: svc.beatEveryS,
-        staleAfterS: serviceStaleAfterS(svc),
-        stale: isServiceStale(svc, lastBeat, now),
+        beatEveryS: expectedIntervalS(stored),
+        intervalSource: stored && stored > 0 ? "service_heartbeats.expected_interval_s" : "default 300s",
+        staleAfterS: serviceStaleAfterS(stored),
+        stale: isServiceStale(stored, lastBeat, now),
         detail: h
           ? { due: h.due, sent: h.sent, shadow: h.shadow, errors: h.errors, held: h.held, delivered: h.delivered }
           : ({} as Record<string, number | null>),
       };
     });
     const seqWorker = workers.find((w) => w.service === "mac-mini:seq-send-worker");
-    const rvRaw = hbBy.get("mac-mini:review-system");
-    const rvWorker = rvRaw
-      ? {
-          stale: isHeartbeatStale(iso(rvRaw.last_beat_at), rvRaw.expected_interval_s, now),
-          mode: rvRaw.mode,
-        }
-      : undefined;
+    const rvWorker = workers.find((w) => w.service === "mac-mini:review-system");
     const seqHb = seqWorker ? { stale: seqWorker.stale, mode: seqWorker.mode } : { stale: true, mode: null };
-    const rvHb = rvWorker ?? { stale: true, mode: null };
+    const rvHb = rvWorker ? { stale: rvWorker.stale, mode: rvWorker.mode } : { stale: true, mode: null };
 
     // ---------- Engine-wide settings ----------
     const setting = (k: string): unknown => engineSettings.find((r) => r.key === k)?.value;
@@ -688,8 +691,14 @@ export async function GET() {
       const facts = seqF.get(c.key) ?? [];
       const totals: BucketTotals = emptyBuckets();
       const weekRows = new Map<string, WeekRow & { normal_exit: number; hold: number }>();
+      let heldUpcoming = 0;
+      const pastFacts = facts.filter((f) => !f.future);
       for (const f of facts) {
         const bucket = classifyOutreach({ status: f.status, skipReason: f.skip_reason, sentAt: f.sent ? 1 : null });
+        if (bucket === "hold" && f.future) {
+          heldUpcoming += f.n;
+          continue;
+        }
         addToBuckets(totals, bucket, f.n);
         if (!f.wk) continue;
         const w = weekRows.get(f.wk) ?? { key: c.key, wk: f.wk, real: 0, not_sent: 0, step_off: 0, normal_exit: 0, hold: 0 };
@@ -704,7 +713,8 @@ export async function GET() {
       const breakdown: NotSentBreakdown = {
         problems: { total: totals.problem, reasons: topReasonList(facts, "problem") },
         normalExits: { total: totals.normalExit, reasons: topReasonList(facts, "normal_exit") },
-        holds: { total: totals.hold, reasons: topReasonList(facts, "hold") },
+        holds: { total: totals.hold, reasons: topReasonList(pastFacts, "hold") },
+        holdsUpcoming: { total: heldUpcoming, reasons: topReasonList(facts.filter((f) => f.future), "hold") },
         stepOff: { total: totals.stepOff, reasons: topReasonList(facts, "step_off") },
       };
       const t = seqT.get(c.key);
@@ -748,6 +758,7 @@ export async function GET() {
         deferred: num(t?.deferred),
         deferredForBridge: deferredRows.filter((r) => bridgeReasons.includes(r.reason)).reduce((a, r) => a + num(r.n), 0),
         held12w: totals.hold,
+        heldUpcoming,
         channelStops: seqStops
           .filter((r) => r.key === c.key)
           .map((r) => ({ channel: r.channel, active: num(r.active), total: num(r.total) })),
@@ -880,7 +891,9 @@ export async function GET() {
     // ---------- Review system (rv_*) ----------
     {
       const t = rvTotals[0];
-      const weekly = fillWeeks(weekKeys, rvWeekly);
+      // rv_shadow_log rows are dry-run decisions, not failures: keep them out of the problem bars and counts.
+      const shadowDecisions12w = rvWeekly.reduce((a, r) => a + num(r.not_sent), 0);
+      const weekly = fillWeeks(weekKeys, rvWeekly.map((r) => ({ ...r, not_sent: 0 })));
       const issues: string[] = [];
       if (t?.send_enabled === false)
         issues.push(
@@ -896,7 +909,8 @@ export async function GET() {
           manual: false,
           lastRealSendAt: iso(t?.last_sent),
           sendsVisible: true,
-          notSentLabel: "shadow decisions (homeowner+step / wk)",
+          notSentLabel: "shadow decisions",
+          shadowDecisions12w,
           weekly,
           issues,
           working: rvWorker && !rvWorker.stale ? ["Evaluates candidates every few minutes."] : [],
