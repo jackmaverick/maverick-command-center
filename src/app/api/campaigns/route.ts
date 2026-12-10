@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { NOT_A_CAMPAIGN } from "@/lib/campaigns/why";
 import {
   chicagoWeekKeys,
   deriveCampaignStatus,
@@ -114,6 +115,8 @@ export interface CampaignRow {
   manual: boolean;
   /** false for rows listed but with no data source behind them yet. */
   wired: boolean;
+  /** true for catch-all rows that are not campaigns (left out of the summary counts). */
+  notCampaign?: boolean;
   status: CampaignStatus;
   statusReason: string;
   lastRealSendAt: string | null;
@@ -224,7 +227,7 @@ const SCHEDULED_GROUPS: Record<string, string> = {
   appt_reminders: "Appointment reminders & confirmations",
   production_texts: "Production texts (delivery, install, dates confirmed)",
   contact_info_gap: "Contact-info gap asks",
-  other_scheduled: "Other scheduled outreach",
+  other_scheduled: "Other scheduled messages (not a campaign)",
 };
 
 const OUTBOUND_LABELS: Record<string, { name: string; group: string }> = {
@@ -1038,7 +1041,8 @@ export async function GET() {
     );
     campaigns[campaigns.length - 1].statusReason = "Not wired: no data source for its sends yet.";
 
-    const summary = campaigns.reduce(
+    for (const c of campaigns) if (NOT_A_CAMPAIGN.has(c.id)) c.notCampaign = true;
+    const summary = campaigns.filter((c) => !c.notCampaign).reduce(
       (acc, c) => ({ ...acc, [c.status]: (acc[c.status] ?? 0) + 1 }),
       {} as Record<CampaignStatus, number>,
     );
