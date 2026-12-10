@@ -18,6 +18,9 @@ import { ApiErrorState } from "@/components/api-error-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { EngineSettingsInfo, CampaignRow as Campaign, WorkerRow as Worker } from "@/app/api/campaigns/route";
 import type { CampaignStatus } from "@/lib/campaigns/status";
+import { STATUS_DESCRIPTIONS, describePill, whyLine } from "@/lib/campaigns/descriptions";
+import { StatusInfo } from "@/components/campaigns/StatusInfo";
+import { ownerWhy } from "@/lib/campaigns/why";
 
 interface CampaignsResponse {
   available: true;
@@ -78,10 +81,14 @@ function weekLabel(week: string) {
 function StatusPill({ status, label }: { status: CampaignStatus; label?: string }) {
   const s = STATUS_STYLE[status];
   const Icon = s.icon;
+  const text = label ?? s.label;
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${s.bg} ${s.border} ${s.text}`}>
-      <Icon className="h-3.5 w-3.5" />
-      {label ?? s.label}
+    <span className="inline-flex items-center gap-1">
+      <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${s.bg} ${s.border} ${s.text}`}>
+        <Icon className="h-3.5 w-3.5" />
+        {text}
+      </span>
+      <StatusInfo label={text} description={describePill(status, label)} />
     </span>
   );
 }
@@ -188,6 +195,7 @@ function ReasonList({ title, tone, b }: { title: string; tone: string; b: { tota
 }
 
 function pillLabelFor(c: Campaign): string | undefined {
+  if (c.notCampaign) return "Not a campaign";
   if (!c.wired) return "Not wired";
   if (c.engine?.effective === "off") return "Off";
   return undefined;
@@ -196,6 +204,8 @@ function pillLabelFor(c: Campaign): string | undefined {
 function CampaignCard({ campaign }: { campaign: Campaign }) {
   const c = campaign;
   const pillLabel = pillLabelFor(c);
+  const why = whyLine(c);
+  const note = c.status === "live" ? null : ownerWhy(c.id);
   return (
     <div className="rounded-lg border border-[#30363d] bg-[#161b22] p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -213,6 +223,22 @@ function CampaignCard({ campaign }: { campaign: Campaign }) {
         </div>
         <StatusPill status={c.status} label={pillLabel} />
       </div>
+      {(why || note) && (
+        <div className="mt-1.5 space-y-0.5 text-xs">
+          {note && (
+            <p className="font-medium text-[#c9d1d9]">
+              <span className="text-[#6e7681]">Campaigns Manager: </span>
+              {note}
+            </p>
+          )}
+          {why && (
+            <p className="text-[#8b949e]">
+              <span className="text-[#6e7681]">From the data: </span>
+              {why}
+            </p>
+          )}
+        </div>
+      )}
       {c.engine && <div className="mt-2">{stateChips(c)}</div>}
       <p className="mt-2 text-xs text-[#8b949e]">{c.statusReason}</p>
       {c.engine && (
@@ -505,10 +531,23 @@ export default function CampaignsPage() {
           <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-6">
             {STATUS_ORDER.map((s) => (
               <div key={s} className="rounded-lg border border-[#30363d] bg-[#161b22] p-4">
-                <p className="mb-1 text-xs text-[#8b949e]">{STATUS_STYLE[s].label}</p>
+                <p className="mb-1 flex items-center gap-1 text-xs text-[#8b949e]">
+                  {STATUS_STYLE[s].label}
+                  <StatusInfo label={STATUS_STYLE[s].label} description={STATUS_DESCRIPTIONS[s]} />
+                </p>
                 <p className={`text-2xl font-bold ${STATUS_STYLE[s].text}`}>{data.summary[s] ?? 0}</p>
               </div>
             ))}
+          </div>
+
+          <div className="-mt-3 mb-6 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[#6e7681]">
+            <span>What the pills mean (hover or tap ⓘ):</span>
+            {STATUS_ORDER.map((s) => (
+              <StatusPill key={s} status={s} />
+            ))}
+            <StatusPill status="paused" label="Off" />
+            <StatusPill status="unknown" label="Not wired" />
+            <StatusPill status="paused" label="Not a campaign" />
           </div>
 
           <h2 className="mb-3 text-lg font-semibold text-[#e6edf3]">Worker health</h2>
