@@ -8,29 +8,10 @@ import {
 import { inboundSalesSnapshot as snapshot } from "@/lib/inbound-sales-snapshot";
 import {
   Delta, TREND_SERIES, TrendChart, WeeklyCrmChart, formatSeriesValue, n1, seriesAverage, seriesLastWeek, shortDate, useWeeklyData, weekRange,
-  type WeeklyState,
+  SourceMix, type WeeklyState,
 } from "./weekly-views";
 
 const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-function SourceMix({ state }: { state: WeeklyState }) {
-  if (state.status !== "ready") return <p className="text-xs text-slate-500">{state.status === "loading" ? "Loading source mix…" : "Could not load the source mix."}</p>;
-  const rows = state.data.sources.filter((row) => row.lastWeek > 0 || row.avg >= 0.5);
-  const max = Math.max(...rows.map((row) => Math.max(row.lastWeek, row.avg)), 1);
-  return (
-    <div className="grid gap-x-8 gap-y-3 md:grid-cols-2 xl:grid-cols-3">
-      {rows.map((row) => (
-        <div key={row.label}>
-          <div className="mb-1.5 flex justify-between gap-3 text-[11px]"><span className="text-slate-300">{row.label}</span><span className="font-mono text-slate-200">{row.lastWeek}<span className="ml-2 text-slate-500">avg {n1(row.avg)}</span></span></div>
-          <div className="relative h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-            <div className={`h-full rounded-full ${row.label === "Unknown" ? "bg-amber-200/65" : "bg-teal-300/55"}`} style={{ width: `${row.lastWeek / max * 100}%` }} />
-            <div className="absolute top-0 h-full w-0.5 bg-amber-300" style={{ left: `${Math.min(row.avg / max * 100, 100)}%` }} aria-hidden="true" />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 const average = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
@@ -69,9 +50,9 @@ function HistoricalObservations({ state }: { state: WeeklyState }) {
         </div>
       </div>
       <div className="border-t border-white/10 p-5 sm:p-6">
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2"><h3 className="text-sm font-medium">CRM source distribution <span className="ml-2 text-xs font-normal text-slate-400">/ last complete week{state.status === "ready" ? ` (${weekRange(state.data.crm.lastWeekStart)})` : ""} · <span className="text-amber-200">|</span> marks the 13-week weekly average</span></h3></div>
+        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2"><h3 className="text-sm font-medium">CRM source distribution <span className="ml-2 text-xs font-normal text-slate-400">/ lead sources by week</span></h3></div>
         <SourceMix state={state} />
-        <p className="mt-5 text-[11px] leading-5 text-slate-400">Raw records are not spam/test filtered. Current source labels are not versioned. Blank sources show as Unknown. Team members&apos; personal referral labels are grouped as Team referral.</p>
+        <p className="mt-5 text-[11px] leading-5 text-slate-400">CRM jobs created that week, spam and storm-alert prospects excluded (same basis as the leads KPI). Current source labels are not versioned. Blank sources show as Unknown. Team members&apos; personal referral labels are grouped as Team referral.</p>
       </div>
     </section>
   );

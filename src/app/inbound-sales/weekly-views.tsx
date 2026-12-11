@@ -188,3 +188,35 @@ export function TrendChart({ state, metricId, metricTitle, needs }: { state: Wee
     </div>
   );
 }
+
+/** Lead sources for the selected week (This week default, Last week one click away); only sources with leads. */
+export function SourceMix({ state }: { state: WeeklyState }) {
+  const [week, setWeek] = useState<"thisWeek" | "lastWeek">("thisWeek");
+  if (state.status !== "ready") return <p className="text-xs text-slate-500">{state.status === "loading" ? "Loading lead sources…" : "Could not load lead sources."}</p>;
+  const rows = state.data.sources[week];
+  const total = rows.reduce((n, row) => n + row.count, 0);
+  const max = Math.max(...rows.map((row) => row.count), 1);
+  const range = week === "thisWeek" ? `${weekRange(state.data.crm.thisWeekStart)} (so far)` : weekRange(state.data.crm.lastWeekStart);
+  return (
+    <div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#121b27] p-1" role="group" aria-label="Source week">
+          {([["thisWeek", "This week"], ["lastWeek", "Last week"]] as const).map(([key, label]) => (
+            <button key={key} type="button" onClick={() => setWeek(key)} aria-pressed={week === key} className={`rounded-lg px-4 py-1.5 text-xs transition-colors ${week === key ? "bg-teal-300 text-[#082326]" : "text-slate-400 hover:bg-white/10 hover:text-white"}`}>{label}</button>
+          ))}
+        </div>
+        <span className="text-[11px] text-slate-400">{range} · {total} lead{total === 1 ? "" : "s"}</span>
+      </div>
+      {rows.length === 0 ? <p className="text-xs text-slate-500">No leads yet this week.</p> : (
+        <div className="grid gap-x-8 gap-y-3 md:grid-cols-2 xl:grid-cols-3">
+          {rows.map((row) => (
+            <div key={row.label}>
+              <div className="mb-1.5 flex justify-between gap-3 text-[11px]"><span className="text-slate-300">{row.label}</span><span className="font-mono text-slate-200">{row.count}</span></div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]"><div className={`h-full rounded-full ${row.label === "Unknown" ? "bg-amber-200/65" : "bg-teal-300/55"}`} style={{ width: `${row.count / max * 100}%` }} /></div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

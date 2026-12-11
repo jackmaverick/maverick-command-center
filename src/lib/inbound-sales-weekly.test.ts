@@ -5,7 +5,7 @@ import {
   averageStartOf,
   buildDayByDay,
   buildLizCalls,
-  buildSourceWeeks,
+  buildSourceDistribution,
   buildWeeklyCohorts,
   chicagoToday,
   pctVsAvg,
@@ -106,19 +106,20 @@ describe("buildWeeklyCohorts", () => {
   });
 });
 
-describe("buildSourceWeeks", () => {
-  it("groups team-member referral labels, computes the 13-week average and sorts by last week", () => {
-    const out = buildSourceWeeks([
-      { label: "Website", last_week: 4, this_week: 5, window_total: 78 },
-      { label: "Bob's Referral", last_week: 3, this_week: 0, window_total: 10 },
-      { label: "Michael's Referral", last_week: 1, this_week: 0, window_total: 3 },
-      { label: "Unknown", last_week: 7, this_week: 6, window_total: 81 },
+describe("buildSourceDistribution", () => {
+  it("returns this week and last week separately, only sources with leads, team referrals grouped", () => {
+    const out = buildSourceDistribution([
+      { label: "Website", last_week: 4, this_week: 5 },
+      { label: "Bob's Referral", last_week: 3, this_week: 0 },
+      { label: "Michael's Referral", last_week: 1, this_week: 0 },
+      { label: "Unknown", last_week: 7, this_week: 6 },
+      { label: "Direct Mail", last_week: 6, this_week: 0 },
+      { label: "ChatGPT", last_week: 0, this_week: 1 },
     ]);
-    expect(out.map((s) => s.label)).toEqual(["Unknown", "Website", "Team referral"]);
-    const team = out.find((s) => s.label === "Team referral")!;
-    expect(team).toMatchObject({ lastWeek: 4, thisWeek: 0 });
-    expect(team.avg).toBeCloseTo(13 / 13, 6);
-    expect(out[0].avg).toBeCloseTo(81 / 13, 6);
+    expect(out.thisWeek).toEqual([{ label: "Unknown", count: 6 }, { label: "Website", count: 5 }, { label: "ChatGPT", count: 1 }]);
+    expect(out.lastWeek).toEqual([
+      { label: "Unknown", count: 7 }, { label: "Direct Mail", count: 6 }, { label: "Team referral", count: 4 }, { label: "Website", count: 4 },
+    ]);
   });
 });
 
