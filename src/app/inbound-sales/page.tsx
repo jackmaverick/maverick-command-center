@@ -111,7 +111,7 @@ function KpiValue({ metricId, state }: { metricId: string; state: WeeklyState })
         <span className="text-slate-300">Weekly avg <span className="font-mono text-amber-200">{avg === null ? "—" : formatSeriesValue(avg, series)}</span></span>
         {last && avg !== null ? <Delta value={last.value} avg={avg} points={series.kind === "percent"} /> : <span className="text-slate-500">— vs avg</span>}
       </div>
-      <p className="mt-2 text-[11px] text-slate-500">This week so far: {series.kind === "count" ? inProgress.leads : inProgress.leads > 0 ? `${Math.round(inProgress.booked / inProgress.leads * 100)}%` : "—"} <span className="text-slate-600">(in progress)</span></p>
+      <p className="mt-2 text-[11px] text-slate-500">This week so far: {series.kind === "count" ? inProgress.leads : inProgress.leads > 0 ? formatSeriesValue(inProgress.booked / inProgress.leads * 100, series) : "—"} <span className="text-slate-600">(in progress)</span></p>
     </>
   );
 }

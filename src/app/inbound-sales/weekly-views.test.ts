@@ -10,7 +10,8 @@ const crmRows = [
   ["2026-11-30", 7], ["2026-12-01", 3], ["2026-12-02", 3], ["2026-12-03", 3], ["2026-12-04", 7], ["2026-12-05", 1],
   ["2026-12-07", 9], ["2026-12-08", 2], ["2026-12-09", 1], ["2026-12-10", 3], ["2026-12-11", 3],
 ].map(([day, all]) => ({ day: day as string, all: all as number, website: 0 }));
-const cohortRows = [{ day: "2026-12-01", leads: 24, booked: 18, sold: 6 }, { day: "2026-12-08", leads: 18, booked: 11, sold: 2 }];
+// Audit numbers (strict booked): last week 11/24, this week 6/18, 13 weeks 105/265.
+const cohortRows = [{ day: "2026-09-08", leads: 241, booked: 94, sold: 0 }, { day: "2026-12-01", leads: 24, booked: 11, sold: 6 }, { day: "2026-12-08", leads: 18, booked: 6, sold: 2 }];
 const data: InboundWeeklyResponse = {
   generatedAt: "2026-12-11T20:00:00Z",
   timeZone: "America/Chicago",
@@ -37,6 +38,16 @@ describe("weekly views render", () => {
     const none = html(createElement(TrendChart, { state: ready, metricId: "held", metricTitle: "Appointment held rate", needs: "Scheduled time" }));
     expect(none).toContain("no verified weekly series yet");
     expect(none).not.toContain("scaffold");
+  });
+  it("strict booked rate shows the audit's 45.8% last week, 33.3% this week, 39.6% 13-week average", () => {
+    const out = html(createElement(TrendChart, { state: ready, metricId: "booked", metricTitle: "Booked rate", needs: "x" }));
+    expect(out).toContain("45.8%");
+    expect(out).toContain("33.3%");
+    expect(out).toContain("Weekly average (13 complete weeks): 39.6%");
+    expect(out).toContain("strict");
+  });
+  it("avg signed sale ticket stays off", () => {
+    expect(html(createElement(TrendChart, { state: ready, metricId: "ticket", metricTitle: "Avg signed sale ticket", needs: "x" }))).toContain("no verified weekly series yet");
   });
   it("shows loading and error states instead of empty charts", () => {
     expect(html(createElement(WeeklyCrmChart, { state: { status: "loading" } }))).toContain("Loading");

@@ -26,8 +26,9 @@ export const fetchCache = "force-no-store";
  *
  *  1. crm: public.jobs created per Chicago day, raw (no spam filter) so it matches the Dec 7 historical review
  *     (same weekly totals as the previous 49-bucket chart and the audit). Website-label subset = WEBSITE_LABELS on source_name.
- *  2. cohorts: metrics.v_sales_funnel_jobs (spam/storm-alert excluded) grouped by creation day. These are
- *     PROXIES until Sales Metrics Manager's audit confirms the exact lead/booked/sold definitions: swap the SQL here.
+ *  2. cohorts: metrics.v_sales_funnel_jobs (spam/storm-alert excluded) grouped by creation day. booked = appt_set_strict
+ *     (strict booked rate, Jack's choice Dec 11). Leads/sold are
+ *     PROXIES until Sales Metrics Manager's audit confirms the exact lead and sold definitions: swap the SQL here.
  */
 const FROM_DAY_PARAM = "$1::date";
 const CRM_SQL = `
@@ -37,7 +38,7 @@ const CRM_SQL = `
   GROUP BY 1 ORDER BY 1`;
 const COHORT_SQL = `
   SELECT to_char(created_ct, 'YYYY-MM-DD') AS day, count(*)::int AS leads,
-         (count(*) FILTER (WHERE appt_set_broad))::int AS booked, (count(*) FILTER (WHERE sold))::int AS sold
+         (count(*) FILTER (WHERE appt_set_strict))::int AS booked, (count(*) FILTER (WHERE sold))::int AS sold
   FROM metrics.v_sales_funnel_jobs
   WHERE created_ct >= ${FROM_DAY_PARAM}
   GROUP BY 1 ORDER BY 1`;

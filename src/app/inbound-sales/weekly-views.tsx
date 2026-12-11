@@ -116,7 +116,7 @@ export type TrendSeries = {
  */
 export const TREND_SERIES: Record<string, TrendSeries> = {
   leads: { id: "leads", label: "Created CRM jobs (spam and storm-alert prospects excluded)", unit: "jobs per week", kind: "count", caveat: "Proxy for Total inbound leads: jobs created that week from metrics.v_sales_funnel_jobs. Not deduplicated; source/identity rules still need approval." },
-  booked: { id: "booked", label: "Share of the week's created jobs that ever had an appointment set", unit: "% of created jobs", kind: "percent", caveat: "Proxy for Booked rate: cohort of jobs created that week, appointment seen by status or task. Recent weeks keep rising as appointments get booked, so the current week is understated." },
+  booked: { id: "booked", label: "Share of the week's created jobs that reached a scheduled-appointment status (strict)", unit: "% of created jobs", kind: "percent", caveat: "Booked rate, strict definition (Jack, Dec 11): cohort of jobs created that week whose stage history moved into a strict scheduled-appointment status (appt_set_strict in metrics.v_sales_funnel_jobs). Appointment-type tasks alone do not count. Recent weeks keep rising as appointments get booked, so the current week is understated." },
 };
 
 const value = (w: WeekCohort, s: TrendSeries) => (s.kind === "count" ? w.leads : w.leads > 0 ? w.booked / w.leads * 100 : 0);
@@ -128,7 +128,7 @@ export function seriesLastWeek(data: InboundWeeklyResponse, s: TrendSeries): { w
   const w = done[done.length - 1];
   return w ? { weekStart: w.weekStart, value: value(w, s) } : null;
 }
-export const formatSeriesValue = (v: number, s: TrendSeries) => (s.kind === "percent" ? `${Math.round(v)}%` : n1(v));
+export const formatSeriesValue = (v: number, s: TrendSeries) => (s.kind === "percent" ? `${v.toFixed(1)}%` : n1(v));
 
 /** Weekly stats trend for the selected KPI: the 13 average weeks plus this week, vs the weekly average. */
 export function TrendChart({ state, metricId, metricTitle, needs }: { state: WeeklyState; metricId: string; metricTitle: string; needs: string }) {
