@@ -1,0 +1,54 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { buildDayByDay, buildSourceWeeks, buildWeeklyCohorts, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
+import { TrendChart, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
+import InboundSalesPage from "./page";
+
+const today = "2026-12-11";
+const crmRows = [
+  ["2026-11-30", 7], ["2026-12-01", 3], ["2026-12-02", 3], ["2026-12-03", 3], ["2026-12-04", 7], ["2026-12-05", 1],
+  ["2026-12-07", 9], ["2026-12-08", 2], ["2026-12-09", 1], ["2026-12-10", 3], ["2026-12-11", 3],
+].map(([day, all]) => ({ day: day as string, all: all as number, website: 0 }));
+const cohortRows = [{ day: "2026-12-01", leads: 24, booked: 18, sold: 6 }, { day: "2026-12-08", leads: 18, booked: 11, sold: 2 }];
+const data: InboundWeeklyResponse = {
+  generatedAt: "2026-12-11T20:00:00Z",
+  timeZone: "America/Chicago",
+  crm: buildDayByDay(crmRows, today),
+  cohorts: buildWeeklyCohorts(cohortRows, today),
+  sources: buildSourceWeeks([{ label: "Website", last_week: 4, this_week: 5, window_total: 78 }]),
+};
+const ready: WeeklyState = { status: "ready", data };
+const html = (el: ReturnType<typeof createElement>) => renderToStaticMarkup(el);
+
+describe("weekly views render", () => {
+  it("day-by-day chart shows Mon–Sun, both weeks, the average and today", () => {
+    const out = html(createElement(WeeklyCrmChart, { state: ready }));
+    for (const d of ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) expect(out).toContain(d);
+    expect(out).toContain("Fri · today");
+    expect(out).toContain("This week (Dec 7–Dec 13)");
+    expect(out).toContain("Last week (Nov 30–Dec 6)");
+    expect(out).toContain("Weekday average (13 complete weeks)");
+    expect(out).toContain("This week so far (5 of 7 days)");
+  });
+  it("trend chart plots leads and booked rate; unverified KPIs get a compact note, not a scaffold", () => {
+    expect(html(createElement(TrendChart, { state: ready, metricId: "leads", metricTitle: "Total inbound leads", needs: "x" }))).toContain("Weekly average (13 complete weeks)");
+    expect(html(createElement(TrendChart, { state: ready, metricId: "booked", metricTitle: "Booked rate", needs: "x" }))).toContain("%");
+    const none = html(createElement(TrendChart, { state: ready, metricId: "held", metricTitle: "Appointment held rate", needs: "Scheduled time" }));
+    expect(none).toContain("no verified weekly series yet");
+    expect(none).not.toContain("scaffold");
+  });
+  it("shows loading and error states instead of empty charts", () => {
+    expect(html(createElement(WeeklyCrmChart, { state: { status: "loading" } }))).toContain("Loading");
+    expect(html(createElement(WeeklyCrmChart, { state: { status: "error" } }))).toContain("Could not load");
+  });
+  it("page: KPIs come first, YTD and Channel coverage are gone, the calls tile is the vetted one", () => {
+    const out = html(createElement(InboundSalesPage));
+    expect(out.indexOf("Weekly performance")).toBeGreaterThan(-1);
+    expect(out.indexOf("Weekly performance")).toBeLessThan(out.indexOf("Weekly trend"));
+    expect(out.indexOf("Weekly trend")).toBeLessThan(out.indexOf("Calls this week vs last week"));
+    expect(out).not.toMatch(/Year to date|YTD|Channel coverage|scaffold|Awaiting verified data/);
+    expect(out).not.toContain("28</strong>");
+    expect(out).toContain("Inbound conversations");
+  });
+});
