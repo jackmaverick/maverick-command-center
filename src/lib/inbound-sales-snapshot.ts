@@ -8,189 +8,27 @@ export const inboundSalesSnapshot = {
     {
       "label": "Created CRM jobs",
       "week": 24,
-      "ytd": 1364,
       "note": "Raw job records, not deduplicated inbound leads."
     },
     {
       "label": "Website-label subset",
       "week": 4,
-      "ytd": 256,
       "note": "Subset of CRM creations; four website-related source labels only."
     },
     {
       "label": "Scheduled-status jobs",
       "week": 15,
-      "ytd": 421,
       "note": "Distinct jobs observed in scheduled stages, including adjuster appointments."
     },
     {
       "label": "Appt Ran observed jobs",
       "week": 11,
-      "ytd": 120,
       "note": "Distinct jobs with an observed stage change; not a complete held census."
     },
     {
       "label": "Sold Job observed jobs",
       "week": 6,
-      "ytd": 157,
       "note": "Distinct jobs with an observed stage change; not verified signed sales."
-    }
-  ],
-  "sources": [
-    {
-      "label": "Unknown",
-      "week": 7,
-      "ytd": 318
-    },
-    {
-      "label": "Realtor / RE Agent",
-      "week": 0,
-      "ytd": 219
-    },
-    {
-      "label": "Website",
-      "week": 4,
-      "ytd": 219
-    },
-    {
-      "label": "Customer Referral",
-      "week": 3,
-      "ytd": 111
-    },
-    {
-      "label": "Team referral A",
-      "week": 3,
-      "ytd": 100
-    },
-    {
-      "label": "Direct Mail",
-      "week": 6,
-      "ytd": 85
-    },
-    {
-      "label": "Previous Customer",
-      "week": 0,
-      "ytd": 53
-    },
-    {
-      "label": "Team referral B",
-      "week": 1,
-      "ytd": 41
-    },
-    {
-      "label": "Storm Alert",
-      "week": 0,
-      "ytd": 40
-    },
-    {
-      "label": "Insurance Agent",
-      "week": 0,
-      "ytd": 29
-    },
-    {
-      "label": "Google Search",
-      "week": 0,
-      "ytd": 28
-    },
-    {
-      "label": "Website - Contact Form",
-      "week": 0,
-      "ytd": 18
-    },
-    {
-      "label": "Team referral C",
-      "week": 0,
-      "ytd": 14
-    },
-    {
-      "label": "Roofle",
-      "week": 0,
-      "ytd": 14
-    },
-    {
-      "label": "Partner Referrals",
-      "week": 0,
-      "ytd": 13
-    },
-    {
-      "label": "Yard Sign",
-      "week": 0,
-      "ytd": 8
-    },
-    {
-      "label": "Canvassing",
-      "week": 0,
-      "ytd": 7
-    },
-    {
-      "label": "Google Ads / LSA",
-      "week": 0,
-      "ytd": 7
-    },
-    {
-      "label": "Meta Ads",
-      "week": 0,
-      "ytd": 6
-    },
-    {
-      "label": "Social Media",
-      "week": 0,
-      "ytd": 6
-    },
-    {
-      "label": "Facebook Groups",
-      "week": 0,
-      "ytd": 5
-    },
-    {
-      "label": "Website Form - JNM",
-      "week": 0,
-      "ytd": 5
-    },
-    {
-      "label": "Self Generated",
-      "week": 0,
-      "ytd": 4
-    },
-    {
-      "label": "Call Center",
-      "week": 0,
-      "ytd": 3
-    },
-    {
-      "label": "ReferPro",
-      "week": 0,
-      "ytd": 3
-    },
-    {
-      "label": "Customer Referrals",
-      "week": 0,
-      "ytd": 2
-    },
-    {
-      "label": "Google Business Profile - JNM",
-      "week": 0,
-      "ytd": 2
-    },
-    {
-      "label": "Team referral D",
-      "week": 0,
-      "ytd": 1
-    },
-    {
-      "label": "Insurance Agent Referral",
-      "week": 0,
-      "ytd": 1
-    },
-    {
-      "label": "Ride the Wave - Facebook Groups",
-      "week": 0,
-      "ytd": 1
-    },
-    {
-      "label": "Thumbtack",
-      "week": 0,
-      "ytd": 1
     }
   ],
   "weeklyTrend": [
@@ -443,37 +281,30 @@ export const inboundSalesSnapshot = {
   "officialMetrics": {
     "lead_volume": {
       "week": null,
-      "ytd": null,
       "reason": "Missing deduplicated inbound identity/cohort across own + info mailboxes, telephone and every website channel. CRM job creation is not inbound arrival."
     },
     "booked_rate": {
       "week": null,
-      "ytd": null,
       "reason": "No complete scoped inbound denominator or historical booking-event reconstruction; current appointment flags are not as-of."
     },
     "appointment_held_rate": {
       "week": null,
-      "ytd": null,
       "reason": "Completed appointment denominator is not exhaustively captured. Appt Ran observations and timestamped completed tasks are partial distinct proxies, not the full appointment census."
     },
     "signed_sales_held_close_rate": {
       "week": null,
-      "ytd": null,
       "reason": "No defensible signed-sales numerator or complete held appointment denominator; Sold Job status is not a signature."
     },
     "average_signed_ticket": {
       "week": null,
-      "ytd": null,
       "reason": "2026 date_signed has no rows in estimate mirror. Missing signature evidence does not mean no sales; current estimate total may have changed after cutoff."
     },
     "sold_cancellations_rate": {
       "week": null,
-      "ytd": null,
       "reason": "No audited signed cohort/cancellation event linkage; Lost/Dead does not prove cancellation of a sold contract."
     },
     "median_seconds_first_human_response": {
       "week": null,
-      "ytd": null,
       "reason": "No complete intake-to-first-human linked events for all channels, own mailbox missing, info mirror stale and only inbound email rows. Existing first-touch code includes customer incoming texts and answered calls; not first human company response."
     }
   },
@@ -488,5 +319,25 @@ export const inboundSalesSnapshot = {
     "Separate website webhook, alert, Roofle and CRM proxies overlap and MUST NOT be added. Alerts are deduplicated by submission_key within form/source, not by customer. Roofle uses lead IDs separately from event count.",
     "Email mirror contains no owner mailbox and main info messages stop May 1; all mirrored directions are inbound. No email human-response metric can be reconstructed from this mirror.",
     "Zeros in proxy series mean no records observed in that table/window, not proven no business activity. Source max timestamp is observed freshness, not a guarantee of ingestion completeness."
-  ]
+  ],
+  "lizCalls": {
+    "source": "CSR_DASHBOARD_AUDIT.md (Sales Metrics Manager), Supabase public.calls, vetted union rule: voicemails never count, a real two-way exchange is required, crew and internal Quo-to-Quo calls excluded.",
+    "asOf": "Fri Dec 11, 2026 1:46 PM CT (latest call in the mirror)",
+    "thisWeek": {
+      "label": "Dec 7–11 (so far)",
+      "outboundCalls": 52,
+      "uniqueNumbersDialed": 42,
+      "outboundConversations": 22,
+      "inboundConversations": 27,
+      "uniqueCustomersConversed": 36
+    },
+    "lastWeek": {
+      "label": "Nov 30–Dec 6",
+      "outboundCalls": 106,
+      "uniqueNumbersDialed": 96,
+      "outboundConversations": 27,
+      "inboundConversations": 22,
+      "uniqueCustomersConversed": 40
+    }
+  }
 } as const;
