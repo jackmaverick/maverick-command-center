@@ -32,6 +32,7 @@ export const navigationGroups: NavigationGroup[] = [
     label: "Sales Funnel",
     icon: GitBranch,
     tabs: [
+      { href: "/inbound-sales", label: "Inbound Sales Scorecard" },
       { href: "/metrics", label: "Metrics" },
       { href: "/metrics/stale-estimates", label: "Stale Estimates" },
       { href: "/pipeline", label: "Pipeline" },
