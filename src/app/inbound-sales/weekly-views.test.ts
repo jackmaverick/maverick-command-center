@@ -1,8 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { buildDayByDay, buildLizCalls, buildSourceWeeks, buildWeeklyCohorts, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
-import { TrendChart, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
+import { buildDayByDay, buildLizCalls, buildSourceDistribution, buildWeeklyCohorts, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
+import { SourceMix, TrendChart, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
 import InboundSalesPage from "./page";
 
 const today = "2026-12-11";
@@ -17,7 +17,7 @@ const data: InboundWeeklyResponse = {
   timeZone: "America/Chicago",
   crm: buildDayByDay(crmRows, today),
   cohorts: buildWeeklyCohorts(cohortRows, today),
-  sources: buildSourceWeeks([{ label: "Website", last_week: 4, this_week: 5, window_total: 78 }]),
+  sources: buildSourceDistribution([{ label: "Website", last_week: 4, this_week: 5 }]),
   lizCalls: buildLizCalls([
     { week_start: "2026-11-30", outbound: 103, outbound_conversations: 26, inbound_answered: 25 },
     { week_start: "2026-12-07", outbound: 42, outbound_conversations: 20, inbound_answered: 28 },
@@ -53,6 +53,14 @@ describe("weekly views render", () => {
   it("avg signed sale ticket stays off", () => {
     expect(html(createElement(TrendChart, { state: ready, metricId: "ticket", metricTitle: "Avg signed sale ticket", needs: "x" }))).toContain("no verified weekly series yet");
   });
+  it("source mix defaults to This week, offers Last week, and lists only sources with leads", () => {
+    const out = html(createElement(SourceMix, { state: ready }));
+    expect(out).toContain("This week");
+    expect(out).toContain("Last week");
+    expect(out).toMatch(/aria-pressed="true"[^>]*>This week/);
+    expect(out).toContain("Dec 7–Dec 13 (so far) · 5 leads");
+    expect(out).not.toContain("avg");
+  });
   it("shows loading and error states instead of empty charts", () => {
     expect(html(createElement(WeeklyCrmChart, { state: { status: "loading" } }))).toContain("Loading");
     expect(html(createElement(WeeklyCrmChart, { state: { status: "error" } }))).toContain("Could not load");
@@ -66,5 +74,6 @@ describe("weekly views render", () => {
     expect(out).not.toContain("28</strong>");
     expect(out).toContain("Customer-facing calls this week vs last week");
     expect(out).toContain("Loading Liz");
+    expect(out).not.toMatch(/Reporting schedule and readiness|Monday 7am Central refresh|Live read-only data|Meeting preparation|Before this becomes a scorecard|Agree on the rules/);
   });
 });

@@ -150,24 +150,21 @@ export function buildWeeklyCohorts(rows: DailyCohortRow[], today: string): Weekl
   };
 }
 
-export type SourceCountRow = { label: string; last_week: number; this_week: number; window_total: number };
-export type SourceWeek = { label: string; lastWeek: number; thisWeek: number; avg: number };
+export type SourceCountRow = { label: string; last_week: number; this_week: number };
+export type SourceCount = { label: string; count: number };
+export type SourceDistribution = { thisWeek: SourceCount[]; lastWeek: SourceCount[] };
 
 /** Team members' personal referral labels ("Bob's Referral") are grouped, matching the anonymized Dec 7 snapshot. */
 export const sourceDisplayLabel = (label: string) => (/['’]s Referral$/i.test(label) ? "Team referral" : label);
 
-/** Merges rows that share a display label, then sorts by last week then average. avg = window_total / weeks. */
-export function buildSourceWeeks(rows: SourceCountRow[], weeks: number = AVERAGE_WEEKS): SourceWeek[] {
-  const merged = new Map<string, SourceWeek>();
-  for (const r of rows) {
-    const label = sourceDisplayLabel(r.label);
-    const cur = merged.get(label) ?? { label, lastWeek: 0, thisWeek: 0, avg: 0 };
-    cur.lastWeek += r.last_week;
-    cur.thisWeek += r.this_week;
-    cur.avg += weeks > 0 ? r.window_total / weeks : 0;
-    merged.set(label, cur);
-  }
-  return [...merged.values()].sort((a, b) => b.lastWeek - a.lastWeek || b.avg - a.avg || a.label.localeCompare(b.label));
+/** This week's and last week's lead sources: only sources with at least one lead, largest first. */
+export function buildSourceDistribution(rows: SourceCountRow[]): SourceDistribution {
+  const pick = (key: "this_week" | "last_week"): SourceCount[] => {
+    const merged = new Map<string, number>();
+    for (const r of rows) merged.set(sourceDisplayLabel(r.label), (merged.get(sourceDisplayLabel(r.label)) ?? 0) + r[key]);
+    return [...merged.entries()].filter(([, n]) => n > 0).map(([label, count]) => ({ label, count })).sort((x, y) => y.count - x.count || x.label.localeCompare(y.label));
+  };
+  return { thisWeek: pick("this_week"), lastWeek: pick("last_week") };
 }
 
 /** Liz's first full week on the phones (scorecard window starts Mon 11/30; one stray call the week of 11/16). */
@@ -222,6 +219,6 @@ export type InboundWeeklyResponse = {
   timeZone: string;
   crm: DayByDay;
   cohorts: WeeklyCohorts;
-  sources: SourceWeek[];
+  sources: SourceDistribution;
   lizCalls: LizCalls;
 };

@@ -4,7 +4,7 @@ import {
   buildDayByDay,
   buildLizCalls,
   LIZ_START_WEEK,
-  buildSourceWeeks,
+  buildSourceDistribution,
   weekStartOf,
   addDays,
   buildWeeklyCohorts,
@@ -29,7 +29,7 @@ export const fetchCache = "force-no-store";
  *  1. cohorts (also feeds the day-by-day CRM chart): metrics.v_sales_funnel_jobs (spam and storm-alert prospects
  *     excluded) grouped by Chicago creation day. This is the basis of Sales Metrics Manager's audit (13-week avg 20.4/wk).
  *     booked = appt_set_strict (strict booked rate, Jack's choice Dec 11). Website-label subset = WEBSITE_LABELS.
- *  2. sources: raw public.jobs source labels (unfiltered, like the Dec 7 review).
+ *  2. sources: this week's and last week's lead sources from the same clean view (only sources with leads).
  *  3. lizCalls: public.calls answered/placed by Liz's Quo user on her own line and Maverick Main, customer-facing only:
  *     every Maverick Quo number, team members (JobNimbus/Quo users and their Quo contacts), and every JobNimbus
  *     subcontractor or supplier contact (plus Quo contacts tagged crew/roofer/supplier/etc.) are excluded dynamically.
@@ -110,14 +110,13 @@ SELECT to_char(week_ct, 'YYYY-MM-DD') AS week_start,
 FROM classified
 GROUP BY 1 ORDER BY 1`;
 
-// Source mix: same labels as the Dec 7 review (blank = Unknown). $1 = average start, $2 = last Monday, $3 = this Monday.
+// Lead sources for this week and last week, on the clean cohort basis (blank = Unknown). $1 = last Monday, $2 = this Monday.
 const SOURCE_SQL = `
   SELECT COALESCE(NULLIF(btrim(source_name), ''), 'Unknown') AS label,
-         (count(*) FILTER (WHERE d >= $2::date AND d < $3::date))::int AS last_week,
-         (count(*) FILTER (WHERE d >= $3::date))::int AS this_week,
-         (count(*) FILTER (WHERE d < $3::date))::int AS window_total
-  FROM (SELECT (to_timestamp(jn_date_created) AT TIME ZONE '${INBOUND_TZ}')::date AS d, source_name FROM public.jobs WHERE jn_date_created IS NOT NULL) j
-  WHERE d >= $1::date
+         (count(*) FILTER (WHERE created_ct < $2::date))::int AS last_week,
+         (count(*) FILTER (WHERE created_ct >= $2::date))::int AS this_week
+  FROM metrics.v_sales_funnel_jobs
+  WHERE created_ct >= $1::date
   GROUP BY 1`;
 
 export async function GET() {
@@ -128,7 +127,7 @@ export async function GET() {
     const lizFrom = [from, LIZ_START_WEEK].sort()[1];
     const [cohort, sources, lizRows] = await Promise.all([
       query<DailyCohortRow>(COHORT_SQL, [from, [...WEBSITE_LABELS]]),
-      query<SourceCountRow>(SOURCE_SQL, [from, addDays(thisMonday, -7), thisMonday]),
+      query<SourceCountRow>(SOURCE_SQL, [addDays(thisMonday, -7), thisMonday]),
       query<LizCallRow>(LIZ_CALLS_SQL, [lizFrom]),
     ]);
     const body: InboundWeeklyResponse = {
@@ -136,7 +135,7 @@ export async function GET() {
       timeZone: INBOUND_TZ,
       crm: buildDayByDay(cohort.map((r) => ({ day: r.day, all: r.leads, website: r.website ?? 0 })), today),
       cohorts: buildWeeklyCohorts(cohort, today),
-      sources: buildSourceWeeks(sources),
+      sources: buildSourceDistribution(sources),
       lizCalls: buildLizCalls(lizRows, today),
     };
     return NextResponse.json(body, { headers: { "Cache-Control": "private, no-store" } });
