@@ -3,7 +3,7 @@
 import { useState } from "react";
 import {
   ArrowDownToLine, ArrowRight, CalendarDays, Check, ChevronDown,
-  Clock3, Database, ShieldCheck, Target, TrendingUp, Users, Zap,
+  ShieldCheck, Target, TrendingUp, Users, Zap,
 } from "lucide-react";
 import { inboundSalesSnapshot as snapshot } from "@/lib/inbound-sales-snapshot";
 import {
@@ -202,21 +202,6 @@ export default function InboundSalesPage() {
           </div>
         </section>
 
-        <section aria-label="Reporting schedule and readiness" className="grid gap-4 rounded-2xl border border-white/10 bg-gradient-to-r from-[#142631] to-[#121923] p-5 lg:grid-cols-[1.1fr_1fr_1fr]">
-          <div className="flex items-start gap-3">
-            <CalendarDays className="mt-0.5 size-4 shrink-0 text-teal-300" aria-hidden="true" />
-            <div><p className="text-sm font-medium">Previous completed week</p><p className="mt-1 text-xs leading-5 text-slate-400">{lastWeekLabel} · Central time · average = trailing 13 complete weeks</p></div>
-          </div>
-          <div className="flex items-start gap-3">
-            <Clock3 className="mt-0.5 size-4 shrink-0 text-teal-300" aria-hidden="true" />
-            <div><p className="text-sm font-medium">Monday 7am Central refresh</p><p className="mt-1 text-xs leading-5 text-slate-400">Planned, not active · for the Monday 10am meeting</p></div>
-          </div>
-          <div className="flex items-start gap-3">
-            <Database className="mt-0.5 size-4 shrink-0 text-teal-300" aria-hidden="true" />
-            <div><p className="text-sm font-medium">{ready ? "Live read-only data" : "Data"}</p><p className="mt-1 text-xs leading-5 text-slate-400">{ready ? `Pulled ${new Date(ready.generatedAt).toLocaleString("en-US", { timeZone: ready.timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} CT · CRM jobs, source mix and weekly proxies refresh on load` : "Loading…"}</p></div>
-          </div>
-        </section>
-
         <LizCallsLive state={state} />
 
         <HistoricalObservations state={state} />
@@ -230,13 +215,6 @@ export default function InboundSalesPage() {
             {metrics.map((metric) => <details key={metric.id} className="group border-b border-white/[0.06] py-4"><summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm text-slate-300 marker:hidden"><span>{metric.title}</span><ChevronDown className="size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" /></summary><div className="pb-1 pt-3 text-xs leading-6 text-slate-400"><p>{metric.definition}</p><p className="mt-2 text-teal-200/80">Required: {metric.needs}.</p></div></details>)}
           </div>
           <div className="m-5 rounded-xl border border-white/10 bg-[#0d1520] p-4 sm:m-6"><p className="text-xs font-medium text-slate-300">Period & denominator policy · draft</p><p className="mt-2 text-xs leading-6 text-slate-400">Weekly only: the previous completed Monday–Sunday in America/Chicago, compared with the weekly average (the trailing 13 complete weeks). The current week is shown as in progress. Rates will be recalculated from underlying counts, never averaged across weeks. Cohort-based conversions can mature after the original reporting week; the backfill and freeze policy still needs approval. A missing source or empty denominator displays —, never 0%.</p></div>
-        </section>
-
-        <section aria-label="Meeting preparation" className="grid gap-5 rounded-2xl border border-teal-300/15 bg-gradient-to-br from-[#142b30] to-[#111a26] p-5 sm:p-6 lg:grid-cols-[1fr_2fr]">
-          <div><div className="mb-2 flex items-center gap-2 text-xs font-medium text-teal-200"><ShieldCheck className="size-4" aria-hidden="true" /> Before this becomes a scorecard</div><h2 className="text-lg font-medium">Agree on the rules.<br />Then trust the trend.</h2><p className="mt-2 text-xs leading-5 text-slate-400">The 40% close target is the only specified benchmark. Other targets remain unset.</p></div>
-          <ol className="grid gap-4 sm:grid-cols-3">
-            {[{ title: "Confirm definitions", copy: "Approve cohorts, cancellations, attribution, and the speed-to-lead policy." }, { title: "Verify source coverage", copy: "Reconcile remaining intake gaps and link historical CRM observations to verified cohorts." }, { title: "Activate the cadence", copy: "Validate the Monday 7am Central refresh before relying on it in the 10am meeting." }].map((item, index) => <li key={item.title} className="border-t border-teal-300/15 pt-3"><span className="font-mono text-xs text-teal-300/70">0{index + 1}</span><h3 className="mt-2 text-sm font-medium">{item.title}</h3><p className="mt-2 text-xs leading-5 text-slate-400">{item.copy}</p></li>)}
-          </ol>
         </section>
         <footer className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[10px] text-slate-500"><span>Maverick Command Center <span className="mx-2 text-slate-700">/</span> Inbound sales</span><span className="flex items-center gap-2">Weekly review <ArrowRight className="size-3" aria-hidden="true" /> Official KPIs require cohort and source verification</span></footer>
       </div>

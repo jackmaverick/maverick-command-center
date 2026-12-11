@@ -66,5 +66,6 @@ describe("weekly views render", () => {
     expect(out).not.toContain("28</strong>");
     expect(out).toContain("Customer-facing calls this week vs last week");
     expect(out).toContain("Loading Liz");
+    expect(out).not.toMatch(/Reporting schedule and readiness|Monday 7am Central refresh|Live read-only data|Meeting preparation|Before this becomes a scorecard|Agree on the rules/);
   });
 });
