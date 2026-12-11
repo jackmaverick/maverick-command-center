@@ -33,6 +33,7 @@ export const navigationGroups: NavigationGroup[] = [
     icon: GitBranch,
     tabs: [
       { href: "/inbound-sales", label: "Weekly / Daily" },
+      { href: "/monthly-pace", label: "Monthly Pace" },
       { href: "/metrics", label: "Metrics" },
       { href: "/metrics/stale-estimates", label: "Stale Estimates" },
       { href: "/pipeline", label: "Pipeline" },
