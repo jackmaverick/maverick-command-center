@@ -8,7 +8,7 @@ export const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] 
 export const WEBSITE_LABELS = ["Website", "Website - Contact Form", "Website Form - JNM", "Roofle"] as const;
 
 export type DailyCrmRow = { day: string; all: number; website: number };
-export type DailyCohortRow = { day: string; leads: number; booked: number; sold: number };
+export type DailyCohortRow = { day: string; leads: number; booked: number; sold: number; website?: number };
 
 const DAY_MS = 86_400_000;
 const parse = (day: string) => Date.parse(`${day}T00:00:00Z`);
@@ -170,10 +170,58 @@ export function buildSourceWeeks(rows: SourceCountRow[], weeks: number = AVERAGE
   return [...merged.values()].sort((a, b) => b.lastWeek - a.lastWeek || b.avg - a.avg || a.label.localeCompare(b.label));
 }
 
+/** Liz's first full week on the phones (scorecard window starts Mon 11/30; one stray call the week of 11/16). */
+export const LIZ_START_WEEK = "2026-11-30";
+
+export type LizCallRow = { week_start: string; outbound: number; outbound_conversations: number; inbound_answered: number };
+export type LizCallWeek = { totalCalls: number; outbound: number; outboundConversations: number; inboundAnswered: number };
+export type LizCalls = {
+  thisWeekStart: string;
+  lastWeekStart: string;
+  thisWeek: LizCallWeek;
+  lastWeek: LizCallWeek | null; // null if last week was before Liz started
+  avg: LizCallWeek | null; // null until one complete week exists
+  weeksInAverage: number; // complete weeks since LIZ_START_WEEK, capped at AVERAGE_WEEKS
+  averageStart: string | null;
+};
+
+const toWeek = (r: LizCallRow | undefined): LizCallWeek => {
+  const outbound = r?.outbound ?? 0;
+  const inboundAnswered = r?.inbound_answered ?? 0;
+  return { totalCalls: outbound + inboundAnswered, outbound, outboundConversations: r?.outbound_conversations ?? 0, inboundAnswered };
+};
+
+/** Weekly Liz call metrics: this week vs last week vs the average of complete weeks since she started (max 13). */
+export function buildLizCalls(rows: LizCallRow[], today: string, startWeek: string = LIZ_START_WEEK): LizCalls {
+  const byWeek = new Map(rows.map((r) => [r.week_start, r]));
+  const thisWeekStart = weekStartOf(today);
+  const lastWeekStart = addDays(thisWeekStart, -7);
+  const avgStart = [averageStartOf(today), startWeek].sort()[1];
+  const weeks: string[] = [];
+  for (let ws = avgStart; ws < thisWeekStart; ws = addDays(ws, 7)) weeks.push(ws);
+  const n = weeks.length;
+  const keys = ["totalCalls", "outbound", "outboundConversations", "inboundAnswered"] as const;
+  let avg: LizCallWeek | null = null;
+  if (n > 0) {
+    const ws = weeks.map((w) => toWeek(byWeek.get(w)));
+    avg = Object.fromEntries(keys.map((k) => [k, sum(ws.map((w) => w[k])) / n])) as LizCallWeek;
+  }
+  return {
+    thisWeekStart,
+    lastWeekStart,
+    thisWeek: toWeek(byWeek.get(thisWeekStart)),
+    lastWeek: lastWeekStart >= startWeek ? toWeek(byWeek.get(lastWeekStart)) : null,
+    avg,
+    weeksInAverage: n,
+    averageStart: n > 0 ? avgStart : null,
+  };
+}
+
 export type InboundWeeklyResponse = {
   generatedAt: string;
   timeZone: string;
   crm: DayByDay;
   cohorts: WeeklyCohorts;
   sources: SourceWeek[];
+  lizCalls: LizCalls;
 };
