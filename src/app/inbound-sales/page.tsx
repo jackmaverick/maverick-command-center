@@ -116,30 +116,30 @@ function KpiValue({ metricId, state }: { metricId: string; state: WeeklyState })
   );
 }
 
-function CallsSnapshot() {
-  const calls = snapshot.lizCalls;
+function LizCallsLive({ state }: { state: WeeklyState }) {
   const rows = [
-    { label: "Inbound conversations", key: "inboundConversations" },
-    { label: "Outbound conversations", key: "outboundConversations" },
-    { label: "Outbound calls made", key: "outboundCalls" },
-    { label: "Unique numbers dialed", key: "uniqueNumbersDialed" },
-    { label: "Unique customers conversed", key: "uniqueCustomersConversed" },
+    { label: "Total calls", note: "outbound + inbound answered", key: "totalCalls" },
+    { label: "Outbound calls", note: "calls Liz placed", key: "outbound" },
+    { label: "Outbound calls with a conversation", note: "customer spoke 15+ words or 2+ turns; never a voicemail", key: "outboundConversations" },
+    { label: "Inbound calls answered", note: "answered by Liz, voicemails excluded", key: "inboundAnswered" },
   ] as const;
+  const liz = state.status === "ready" ? state.data.lizCalls : null;
   return (
     <section aria-labelledby="liz-calls-heading" className="rounded-2xl border border-teal-300/30 bg-[#112731] p-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-widest text-teal-300">Liz · phone activity · vetted union count</p>
-          <h2 id="liz-calls-heading" className="mt-2 text-xl font-semibold">Calls this week vs last week</h2>
-          <p className="mt-2 max-w-3xl text-xs leading-5 text-slate-300">Counts customer conversations on all of Liz&apos;s Quo lines: voicemails never count, a real two-way exchange is required, and internal or crew calls are excluded. Static snapshot, not auto-refreshing: current through {calls.asOf}. Replaces the earlier 28 answered-calls tile, which included an internal call and a 7-second call and missed a Liz-line customer call (the vetted figure for Dec 7–10 was 26).</p>
+      <p className="text-xs font-semibold uppercase tracking-widest text-teal-300">Liz · sales calls · live</p>
+      <h2 id="liz-calls-heading" className="mt-2 text-xl font-semibold">Customer-facing calls this week vs last week</h2>
+      <p className="mt-2 max-w-3xl text-xs leading-5 text-slate-300">Calls Liz placed or answered on her own Quo line and Maverick Main with homeowners, realtors and insurance agents. The production side is excluded: every Maverick Quo number, Maverick team members, and all subcontractors and suppliers (pulled live from JobNimbus and Quo contacts). Weeks run Monday–Sunday, Central time.</p>
+      {state.status === "loading" && <p className="mt-5 text-xs text-slate-500" role="status">Loading Liz&apos;s calls…</p>}
+      {state.status === "error" && <p className="mt-5 text-xs text-slate-500">Could not load Liz&apos;s calls. Refresh to retry.</p>}
+      {liz && (
+        <div className="mt-5 overflow-x-auto">
+          <table className="w-full min-w-[460px] text-left text-xs">
+            <thead><tr className="border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400"><th className="py-2 font-medium">Measure</th><th className="py-2 text-right font-medium">This week · {weekRange(liz.thisWeekStart)} (so far)</th><th className="py-2 text-right font-medium">Last week · {weekRange(liz.lastWeekStart)}</th><th className="py-2 text-right font-medium">Weekly avg</th></tr></thead>
+            <tbody>{rows.map((row) => <tr key={row.key} className="border-b border-white/[0.06]"><td className="py-2.5"><span className="text-slate-200">{row.label}</span><span className="block text-[10px] text-slate-500">{row.note}</span></td><td className="py-2.5 text-right font-mono text-base text-teal-200">{liz.thisWeek[row.key]}</td><td className="py-2.5 text-right font-mono text-base">{liz.lastWeek ? liz.lastWeek[row.key] : "—"}</td><td className="py-2.5 text-right"><span className="font-mono text-base text-amber-200">{liz.avg ? n1(liz.avg[row.key]) : "—"}</span>{liz.avg && liz.lastWeek ? <span className="block text-[10px]"><Delta value={liz.lastWeek[row.key]} avg={liz.avg[row.key]} suffix="last wk vs avg" /></span> : null}</td></tr>)}</tbody>
+          </table>
+          <p className="mt-2 text-[10px] text-slate-500">Weekly average = {liz.weeksInAverage} complete week{liz.weeksInAverage === 1 ? "" : "s"} since Liz started{liz.averageStart ? ` (from ${shortDate(liz.averageStart)})` : ""}, growing to 13. Calls with no transcript yet count as calls but not as conversations.</p>
         </div>
-      </div>
-      <div className="mt-5 overflow-x-auto">
-        <table className="w-full min-w-[420px] text-left text-xs">
-          <thead><tr className="border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400"><th className="py-2 font-medium">Measure</th><th className="py-2 text-right font-medium">This week · {calls.thisWeek.label}</th><th className="py-2 text-right font-medium">Last week · {calls.lastWeek.label}</th><th className="py-2 text-right font-medium">Weekly avg</th></tr></thead>
-          <tbody>{rows.map((row) => <tr key={row.key} className="border-b border-white/[0.06]"><td className="py-2.5 text-slate-300">{row.label}</td><td className="py-2.5 text-right font-mono text-base text-teal-200">{calls.thisWeek[row.key]}</td><td className="py-2.5 text-right font-mono text-base">{calls.lastWeek[row.key]}</td><td className="py-2.5 text-right text-slate-500" title="No multi-week baseline yet; the scorecard only has a few active weeks">—</td></tr>)}</tbody>
-        </table>
-      </div>
+      )}
       <details className="mt-5 border-t border-white/10 pt-4"><summary className="cursor-pointer text-sm text-teal-200">Jack-approved attribution and appointment evidence</summary><ul className="mt-3 list-disc space-y-2 pl-5 text-xs leading-5 text-slate-300"><li>Booked appointment: JobNimbus activity shows Liz created an appointment-type task. Credit the creator, not the assignee; count each task once. The vetted scorecard also counts the first booking status change, one per address, and credits whoever booked first (other reps such as Mia are shown separately).</li><li>Held appointment: matching appointment task checked off, a CompanyCam checklist for that visit, or photos at or around its scheduled time. Match job and appointment; unrelated production photos do not qualify.</li><li>Multiple proofs still represent one appointment. Exact photo/checklist time window remains to be defined. These rules are recorded; automated matching and booking/held totals are not implemented yet.</li></ul></details>
     </section>
   );
@@ -217,7 +217,7 @@ export default function InboundSalesPage() {
           </div>
         </section>
 
-        <CallsSnapshot />
+        <LizCallsLive state={state} />
 
         <HistoricalObservations state={state} />
 

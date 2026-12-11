@@ -4,6 +4,7 @@ import {
   AVERAGE_WEEKS,
   averageStartOf,
   buildDayByDay,
+  buildLizCalls,
   buildSourceWeeks,
   buildWeeklyCohorts,
   chicagoToday,
@@ -118,5 +119,33 @@ describe("buildSourceWeeks", () => {
     expect(team).toMatchObject({ lastWeek: 4, thisWeek: 0 });
     expect(team.avg).toBeCloseTo(13 / 13, 6);
     expect(out[0].avg).toBeCloseTo(81 / 13, 6);
+  });
+});
+
+describe("buildLizCalls", () => {
+  const rows = [
+    { week_start: "2026-11-16", outbound: 1, outbound_conversations: 0, inbound_answered: 0 }, // before her start week
+    { week_start: "2026-11-30", outbound: 103, outbound_conversations: 26, inbound_answered: 25 },
+    { week_start: "2026-12-07", outbound: 42, outbound_conversations: 20, inbound_answered: 28 },
+  ];
+  it("total calls = outbound + inbound answered; this week vs last week", () => {
+    const r = buildLizCalls(rows, "2026-12-11");
+    expect(r.thisWeek).toEqual({ totalCalls: 70, outbound: 42, outboundConversations: 20, inboundAnswered: 28 });
+    expect(r.lastWeek).toEqual({ totalCalls: 128, outbound: 103, outboundConversations: 26, inboundAnswered: 25 });
+  });
+  it("averages only complete weeks since Liz started, ignoring the stray earlier call", () => {
+    const r = buildLizCalls(rows, "2026-12-11");
+    expect(r.weeksInAverage).toBe(1);
+    expect(r.averageStart).toBe("2026-11-30");
+    expect(r.avg?.totalCalls).toBe(128);
+    const later = buildLizCalls(rows, "2026-12-16"); // next week: 2 complete weeks
+    expect(later.weeksInAverage).toBe(2);
+    expect(later.avg?.outbound).toBeCloseTo((103 + 42) / 2, 6);
+  });
+  it("caps the average at 13 weeks and has no average in Liz's first week", () => {
+    expect(buildLizCalls([], "2027-06-01").weeksInAverage).toBe(13);
+    const first = buildLizCalls([], "2026-12-02");
+    expect(first.avg).toBeNull();
+    expect(first.lastWeek).toBeNull();
   });
 });

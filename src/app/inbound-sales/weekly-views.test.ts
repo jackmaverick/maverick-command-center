@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { buildDayByDay, buildSourceWeeks, buildWeeklyCohorts, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
+import { buildDayByDay, buildLizCalls, buildSourceWeeks, buildWeeklyCohorts, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
 import { TrendChart, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
 import InboundSalesPage from "./page";
 
@@ -18,6 +18,10 @@ const data: InboundWeeklyResponse = {
   crm: buildDayByDay(crmRows, today),
   cohorts: buildWeeklyCohorts(cohortRows, today),
   sources: buildSourceWeeks([{ label: "Website", last_week: 4, this_week: 5, window_total: 78 }]),
+  lizCalls: buildLizCalls([
+    { week_start: "2026-11-30", outbound: 103, outbound_conversations: 26, inbound_answered: 25 },
+    { week_start: "2026-12-07", outbound: 42, outbound_conversations: 20, inbound_answered: 28 },
+  ], today),
 };
 const ready: WeeklyState = { status: "ready", data };
 const html = (el: ReturnType<typeof createElement>) => renderToStaticMarkup(el);
@@ -53,13 +57,14 @@ describe("weekly views render", () => {
     expect(html(createElement(WeeklyCrmChart, { state: { status: "loading" } }))).toContain("Loading");
     expect(html(createElement(WeeklyCrmChart, { state: { status: "error" } }))).toContain("Could not load");
   });
-  it("page: KPIs come first, YTD and Channel coverage are gone, the calls tile is the vetted one", () => {
+  it("page: KPIs come first, YTD and Channel coverage are gone, the calls tile is live", () => {
     const out = html(createElement(InboundSalesPage));
     expect(out.indexOf("Weekly performance")).toBeGreaterThan(-1);
     expect(out.indexOf("Weekly performance")).toBeLessThan(out.indexOf("Weekly trend"));
-    expect(out.indexOf("Weekly trend")).toBeLessThan(out.indexOf("Calls this week vs last week"));
+    expect(out.indexOf("Weekly trend")).toBeLessThan(out.indexOf("Customer-facing calls this week vs last week"));
     expect(out).not.toMatch(/Year to date|YTD|Channel coverage|scaffold|Awaiting verified data/);
     expect(out).not.toContain("28</strong>");
-    expect(out).toContain("Inbound conversations");
+    expect(out).toContain("Customer-facing calls this week vs last week");
+    expect(out).toContain("Loading Liz");
   });
 });

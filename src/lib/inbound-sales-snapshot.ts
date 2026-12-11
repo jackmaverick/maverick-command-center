@@ -319,25 +319,5 @@ export const inboundSalesSnapshot = {
     "Separate website webhook, alert, Roofle and CRM proxies overlap and MUST NOT be added. Alerts are deduplicated by submission_key within form/source, not by customer. Roofle uses lead IDs separately from event count.",
     "Email mirror contains no owner mailbox and main info messages stop May 1; all mirrored directions are inbound. No email human-response metric can be reconstructed from this mirror.",
     "Zeros in proxy series mean no records observed in that table/window, not proven no business activity. Source max timestamp is observed freshness, not a guarantee of ingestion completeness."
-  ],
-  "lizCalls": {
-    "source": "CSR_DASHBOARD_AUDIT.md (Sales Metrics Manager), Supabase public.calls, vetted union rule: voicemails never count, a real two-way exchange is required, crew and internal Quo-to-Quo calls excluded.",
-    "asOf": "Fri Dec 11, 2026 1:46 PM CT (latest call in the mirror)",
-    "thisWeek": {
-      "label": "Dec 7–11 (so far)",
-      "outboundCalls": 52,
-      "uniqueNumbersDialed": 42,
-      "outboundConversations": 22,
-      "inboundConversations": 27,
-      "uniqueCustomersConversed": 36
-    },
-    "lastWeek": {
-      "label": "Nov 30–Dec 6",
-      "outboundCalls": 106,
-      "uniqueNumbersDialed": 96,
-      "outboundConversations": 27,
-      "inboundConversations": 22,
-      "uniqueCustomersConversed": 40
-    }
-  }
+  ]
 } as const;

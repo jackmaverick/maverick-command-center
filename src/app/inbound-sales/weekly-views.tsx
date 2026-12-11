@@ -96,7 +96,7 @@ export function WeeklyCrmChart({ state }: { state: WeeklyState }) {
         <div className="rounded-lg bg-black/20 p-3"><p className="text-[11px] text-slate-400">Last week ({weekRange(crm.lastWeekStart)})</p><p className="mt-1 text-2xl font-semibold">{crm.lastWeekTotal}</p><p className="mt-1 text-[11px]"><Delta value={crm.lastWeekTotal} avg={crm.avgWeek} suffix={`vs weekly avg (${n1(crm.avgWeek)})`} /></p></div>
         <div className="rounded-lg bg-black/20 p-3"><p className="text-[11px] text-slate-400">Weekly average</p><p className="mt-1 text-2xl font-semibold text-amber-200">{n1(crm.avgWeek)}</p><p className="mt-1 text-[11px] text-slate-500">{crm.weeksInAverage} complete weeks, {shortDate(crm.averageStart)}–{shortDate(crm.averageEnd)}</p></div>
       </div>
-      <p className="mt-3 text-[10px] leading-5 text-slate-500">Raw CRM job creations by Central-time day, not deduplicated leads and not spam filtered. Hover or focus a day to inspect. The average for a weekday is its mean across the complete Mon–Sun weeks above.</p>
+      <p className="mt-3 text-[10px] leading-5 text-slate-500">CRM jobs created by Central-time day, spam and storm-alert prospects excluded (the same basis as the leads KPI); not deduplicated leads. The table on the left is the raw Dec 7 extraction. Hover or focus a day to inspect. The average for a weekday is its mean across the complete Mon–Sun weeks above.</p>
     </div>
   );
 }
