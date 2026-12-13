@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CircleHelp, TrendingUp } from "lucide-react";
-import { addDays, pctVsAvg, type InboundWeeklyResponse, type WeekCohort } from "@/lib/inbound-sales-weekly";
+import { addDays, pctVsAvg, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
 
 export type WeeklyState = { status: "loading" } | { status: "error" } | { status: "ready"; data: InboundWeeklyResponse };
 
@@ -10,7 +9,8 @@ export function useWeeklyData(): WeeklyState {
   const [state, setState] = useState<WeeklyState>({ status: "loading" });
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/inbound-sales/weekly", { cache: "no-store" })
+    // the API sends private, max-age=300 and caches server-side for 5 minutes, so the browser default is right here
+    fetch("/api/inbound-sales/weekly")
       .then((res) => (res.ok ? (res.json() as Promise<InboundWeeklyResponse>) : Promise.reject(new Error(String(res.status)))))
       .then((data) => !cancelled && setState({ status: "ready", data }))
       .catch(() => !cancelled && setState({ status: "error" }));
@@ -24,20 +24,22 @@ export const shortDate = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]
 export const weekRange = (weekStart: string) => `${shortDate(weekStart)}–${shortDate(addDays(weekStart, 6))}`;
 export const n1 = (value: number) => (Math.abs(value - Math.round(value)) < 0.05 ? String(Math.round(value)) : value.toFixed(1));
 
-export function Delta({ value, avg, suffix = "vs avg", points = false }: { value: number; avg: number; suffix?: string; points?: boolean }) {
+export function Delta({ value, avg, suffix = "vs avg", points = false, lowerIsBetter = false }: { value: number; avg: number; suffix?: string; points?: boolean; lowerIsBetter?: boolean }) {
+  const good = (d: number) => (lowerIsBetter ? d < 0 : d > 0);
+  const bad = (d: number) => (lowerIsBetter ? d > 0 : d < 0);
   if (points) {
     const diff = Math.round(value - avg);
-    const tone = diff > 0 ? "text-emerald-300" : diff < 0 ? "text-rose-300" : "text-slate-400";
+    const tone = good(diff) ? "text-emerald-300" : bad(diff) ? "text-rose-300" : "text-slate-400";
     return <span className={tone}>{diff > 0 ? "+" : ""}{diff} pts {suffix}</span>;
   }
   const pct = pctVsAvg(value, avg);
   if (pct === null) return <span className="text-slate-500">— {suffix}</span>;
   const rounded = Math.round(pct);
-  const tone = rounded > 0 ? "text-emerald-300" : rounded < 0 ? "text-rose-300" : "text-slate-400";
+  const tone = good(rounded) ? "text-emerald-300" : bad(rounded) ? "text-rose-300" : "text-slate-400";
   return <span className={tone}>{rounded > 0 ? "+" : ""}{rounded}% {suffix}</span>;
 }
 
-function Skeleton({ label }: { label: string }) {
+export function Skeleton({ label }: { label: string }) {
   return <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-white/10 text-xs text-slate-500" role="status">{label}</div>;
 }
 
@@ -96,95 +98,7 @@ export function WeeklyCrmChart({ state }: { state: WeeklyState }) {
         <div className="rounded-lg bg-black/20 p-3"><p className="text-[11px] text-slate-400">Last week ({weekRange(crm.lastWeekStart)})</p><p className="mt-1 text-2xl font-semibold">{crm.lastWeekTotal}</p><p className="mt-1 text-[11px]"><Delta value={crm.lastWeekTotal} avg={crm.avgWeek} suffix={`vs weekly avg (${n1(crm.avgWeek)})`} /></p></div>
         <div className="rounded-lg bg-black/20 p-3"><p className="text-[11px] text-slate-400">Weekly average</p><p className="mt-1 text-2xl font-semibold text-amber-200">{n1(crm.avgWeek)}</p><p className="mt-1 text-[11px] text-slate-500">{crm.weeksInAverage} complete weeks, {shortDate(crm.averageStart)}–{shortDate(crm.averageEnd)}</p></div>
       </div>
-      <p className="mt-3 text-[10px] leading-5 text-slate-500">CRM jobs created by Central-time day, spam and storm-alert prospects excluded (the same basis as the leads KPI); not deduplicated leads. The table on the left is the raw Dec 7 extraction. Hover or focus a day to inspect. The average for a weekday is its mean across the complete Mon–Sun weeks above.</p>
-    </div>
-  );
-}
-
-export type TrendSeries = {
-  id: "leads" | "booked";
-  label: string;
-  unit: string;
-  kind: "count" | "percent";
-  caveat: string;
-};
-
-/**
- * KPI id → verified weekly series. Anything missing here renders a compact "not measurable yet" note.
- * To plug in Sales Metrics Manager's exact SQL: change COHORT_SQL in /api/inbound-sales/weekly/route.ts and add
- * the new series id here and in WeekCohort (src/lib/inbound-sales-weekly.ts). Nothing else on the page changes.
- */
-export const TREND_SERIES: Record<string, TrendSeries> = {
-  leads: { id: "leads", label: "Created CRM jobs (spam and storm-alert prospects excluded)", unit: "jobs per week", kind: "count", caveat: "Proxy for Total inbound leads: jobs created that week from metrics.v_sales_funnel_jobs. Not deduplicated; source/identity rules still need approval." },
-  booked: { id: "booked", label: "Share of the week's created jobs that reached a scheduled-appointment status (strict)", unit: "% of created jobs", kind: "percent", caveat: "Booked rate, strict definition (Jack, Dec 11): cohort of jobs created that week whose stage history moved into a strict scheduled-appointment status (appt_set_strict in metrics.v_sales_funnel_jobs). Appointment-type tasks alone do not count. Recent weeks keep rising as appointments get booked, so the current week is understated." },
-};
-
-const value = (w: WeekCohort, s: TrendSeries) => (s.kind === "count" ? w.leads : w.leads > 0 ? w.booked / w.leads * 100 : 0);
-export function seriesAverage(data: InboundWeeklyResponse, s: TrendSeries): number | null {
-  return s.id === "leads" ? data.cohorts.avg.leads : data.cohorts.avg.bookedRate;
-}
-export function seriesLastWeek(data: InboundWeeklyResponse, s: TrendSeries): { weekStart: string; value: number } | null {
-  const done = data.cohorts.weeks.filter((w) => w.complete);
-  const w = done[done.length - 1];
-  return w ? { weekStart: w.weekStart, value: value(w, s) } : null;
-}
-export const formatSeriesValue = (v: number, s: TrendSeries) => (s.kind === "percent" ? `${v.toFixed(1)}%` : n1(v));
-
-/** Weekly stats trend for the selected KPI: the 13 average weeks plus this week, vs the weekly average. */
-export function TrendChart({ state, metricId, metricTitle, needs }: { state: WeeklyState; metricId: string; metricTitle: string; needs: string }) {
-  const [hovered, setHovered] = useState<number | null>(null);
-  const series = TREND_SERIES[metricId];
-  if (!series) {
-    return (
-      <div className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.025] p-4 text-xs leading-5 text-slate-400">
-        <CircleHelp className="mt-0.5 size-4 shrink-0 text-slate-500" aria-hidden="true" />
-        <div><p className="font-medium text-slate-200">{metricTitle}: no verified weekly series yet</p><p className="mt-1">Needs: {needs}. Shown as — on the scorecard, never as 0. Once the audited query is in, it appears here as a weekly bar chart against the weekly average.</p>{metricId === "close" && <p className="mt-2 text-teal-200">40% target · reference only (held-appointment basis)</p>}</div>
-      </div>
-    );
-  }
-  if (state.status === "loading") return <Skeleton label="Loading weekly trend…" />;
-  if (state.status === "error") return <Skeleton label="Could not load the weekly trend. Refresh to retry." />;
-  const data = state.data;
-  const weeks = data.cohorts.weeks;
-  const avg = seriesAverage(data, series) ?? 0;
-  const values = weeks.map((w) => value(w, series));
-  const chartMax = Math.max(series.kind === "percent" ? 10 : 4, ...values, avg) * 1.15;
-  const W = 980, left = 44, right = 960, top = 24, base = 240;
-  const slot = (right - left) / weeks.length;
-  const y = (v: number) => base - v / chartMax * (base - top);
-  const idx = hovered ?? weeks.length - 1;
-  const a = weeks[idx];
-  const fmt = (v: number) => formatSeriesValue(v, series);
-  return (
-    <div>
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[10px] text-slate-400">
-        <span className="flex items-center gap-2"><span className="size-2 rounded-sm bg-teal-300/80" />Complete week</span>
-        <span className="flex items-center gap-2"><span className="size-2 rounded-sm border border-dashed border-teal-300 bg-teal-300/20" />Week in progress</span>
-        <span className="flex items-center gap-2"><span className="h-0.5 w-4 bg-amber-300" />Weekly average ({data.cohorts.weeksInAverage} complete weeks): {fmt(avg)}</span>
-      </div>
-      <svg viewBox={`0 0 ${W} 280`} className="mt-3 w-full" role="img" aria-label={`${metricTitle} by week, last 13 complete weeks plus this week, against the weekly average of ${fmt(avg)}`}>
-        {[0, 1, 2, 3, 4].map((step) => { const v = chartMax * step / 4; return <g key={step}><line x1={left} x2={right} y1={y(v)} y2={y(v)} stroke="#334155" strokeDasharray="3 6" opacity="0.6" /><text x={left - 12} y={y(v) + 4} textAnchor="end" fill="#94a3b8" fontSize="12">{series.kind === "percent" ? `${Math.round(v)}%` : n1(v)}</text></g>; })}
-        {weeks.map((w, i) => {
-          const v = values[i];
-          const x = left + slot * i + slot * 0.2;
-          const bw = slot * 0.6;
-          return (
-            <g key={w.weekStart} tabIndex={0} role="img" aria-label={`Week of ${weekRange(w.weekStart)}: ${fmt(v)}${w.complete ? "" : " (in progress)"}`} onMouseEnter={() => setHovered(i)} onMouseLeave={() => setHovered(null)} onFocus={() => setHovered(i)} onBlur={() => setHovered(null)} className="outline-none">
-              <title>{`${weekRange(w.weekStart)}: ${fmt(v)}${w.complete ? "" : " (week in progress)"}`}</title>
-              <rect x={x - 4} y={top} width={bw + 8} height={base - top} fill="transparent" />
-              <rect x={x} y={y(v)} width={bw} height={Math.max(base - y(v), 1)} rx="3" fill="#5eead4" fillOpacity={w.complete ? (i === idx ? 1 : 0.8) : 0.25} stroke={w.complete ? "none" : "#5eead4"} strokeDasharray={w.complete ? undefined : "4 3"} />
-              <text x={x + bw / 2} y={y(v) - 5} textAnchor="middle" fill="#99f6e4" fontSize="11">{fmt(v)}</text>
-              <text x={x + bw / 2} y="262" textAnchor="middle" fill="#94a3b8" fontSize="11">{shortDate(w.weekStart)}</text>
-            </g>
-          );
-        })}
-        <line x1={left} x2={right} y1={y(avg)} y2={y(avg)} stroke="#fcd34d" strokeWidth="2" strokeDasharray="5 4" />
-      </svg>
-      <div aria-live="polite" className="flex flex-wrap justify-between gap-2 rounded-lg bg-white/[0.04] px-3 py-2 text-[11px]">
-        <span className="text-slate-400">Week of {weekRange(a.weekStart)}{a.complete ? "" : " · in progress"}</span>
-        <span className="text-teal-200">{fmt(values[idx])} <span className="ml-2"><Delta value={values[idx]} avg={avg} points={series.kind === "percent"} /></span></span>
-      </div>
-      <p className="mt-3 flex items-start gap-2 text-[11px] leading-5 text-slate-400"><TrendingUp className="mt-0.5 size-3.5 shrink-0 text-teal-300" aria-hidden="true" /><span><strong className="font-medium text-slate-300">{series.label}.</strong> {series.caveat} Rates are recalculated from counts, never averaged across weeks.</span></p>
+      <p className="mt-3 text-[10px] leading-5 text-slate-500">CRM jobs created by Central-time day, with spam, test, duplicate, out-of-area, admin and storm-alert jobs excluded (the same basis as the leads KPI); not deduplicated leads. Hover or focus a day to inspect. The average for a weekday is its mean across the complete Mon–Sun weeks above.</p>
     </div>
   );
 }

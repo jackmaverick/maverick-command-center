@@ -44,3 +44,23 @@ export async function queryOne<T = Record<string, unknown>>(
   const rows = await query<T>(text, params);
   return rows[0] ?? null;
 }
+
+/**
+ * Runs one SELECT inside a READ ONLY transaction with its own statement timeout (the pool default of 12 s is too tight for the
+ * metrics.v_csr_* views, which take ~8-12 s cold). The database itself rejects any write attempted through this helper.
+ */
+export async function queryReadOnly<T = Record<string, unknown>>(text: string, params?: unknown[], timeoutMs = 14000): Promise<T[]> {
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN READ ONLY");
+    await client.query(`SET LOCAL statement_timeout = ${Math.max(1000, Math.floor(timeoutMs))}`);
+    const result = await client.query(text, params);
+    await client.query("COMMIT");
+    return result.rows as T[];
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
