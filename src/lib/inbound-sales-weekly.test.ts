@@ -4,9 +4,7 @@ import {
   AVERAGE_WEEKS,
   averageStartOf,
   buildDayByDay,
-  buildLizCalls,
   buildSourceDistribution,
-  buildWeeklyCohorts,
   chicagoToday,
   pctVsAvg,
   weekStartOf,
@@ -82,30 +80,6 @@ describe("buildDayByDay", () => {
   });
 });
 
-describe("buildWeeklyCohorts", () => {
-  const rows = [
-    { day: "2026-11-23", leads: 10, booked: 4, sold: 1 },
-    { day: "2026-11-25", leads: 10, booked: 6, sold: 2 },
-    { day: "2026-11-30", leads: 20, booked: 5, sold: 0 },
-    { day: "2026-12-08", leads: 3, booked: 0, sold: 0 },
-    { day: "2026-08-01", leads: 99, booked: 99, sold: 99 }, // older than the window: ignored
-  ];
-  const c = buildWeeklyCohorts(rows, "2026-12-09");
-  it("buckets by Monday and marks the current week incomplete", () => {
-    expect(c.weeks).toHaveLength(14);
-    expect(c.weeks[c.weeks.length - 1]).toMatchObject({ weekStart: "2026-12-07", complete: false, leads: 3 });
-    expect(c.weeks.find((w) => w.weekStart === "2026-11-23")).toMatchObject({ leads: 20, booked: 10, sold: 3, complete: true });
-  });
-  it("averages the 13 complete weeks and recomputes the rate from pooled counts", () => {
-    expect(c.weeksInAverage).toBe(13);
-    expect(c.avg.leads).toBeCloseTo(40 / 13, 6);
-    expect(c.avg.bookedRate).toBeCloseTo(15 / 40 * 100, 6); // never an average of weekly rates
-  });
-  it("gives a null rate when there are no leads", () => {
-    expect(buildWeeklyCohorts([], "2026-12-09").avg.bookedRate).toBeNull();
-  });
-});
-
 describe("buildSourceDistribution", () => {
   it("returns this week and last week separately, only sources with leads, team referrals grouped", () => {
     const out = buildSourceDistribution([
@@ -120,33 +94,5 @@ describe("buildSourceDistribution", () => {
     expect(out.lastWeek).toEqual([
       { label: "Unknown", count: 7 }, { label: "Direct Mail", count: 6 }, { label: "Team referral", count: 4 }, { label: "Website", count: 4 },
     ]);
-  });
-});
-
-describe("buildLizCalls", () => {
-  const rows = [
-    { week_start: "2026-11-16", outbound: 1, outbound_conversations: 0, inbound_answered: 0 }, // before her start week
-    { week_start: "2026-11-30", outbound: 103, outbound_conversations: 26, inbound_answered: 25 },
-    { week_start: "2026-12-07", outbound: 42, outbound_conversations: 20, inbound_answered: 28 },
-  ];
-  it("total calls = outbound + inbound answered; this week vs last week", () => {
-    const r = buildLizCalls(rows, "2026-12-11");
-    expect(r.thisWeek).toEqual({ totalCalls: 70, outbound: 42, outboundConversations: 20, inboundAnswered: 28 });
-    expect(r.lastWeek).toEqual({ totalCalls: 128, outbound: 103, outboundConversations: 26, inboundAnswered: 25 });
-  });
-  it("averages only complete weeks since Liz started, ignoring the stray earlier call", () => {
-    const r = buildLizCalls(rows, "2026-12-11");
-    expect(r.weeksInAverage).toBe(1);
-    expect(r.averageStart).toBe("2026-11-30");
-    expect(r.avg?.totalCalls).toBe(128);
-    const later = buildLizCalls(rows, "2026-12-16"); // next week: 2 complete weeks
-    expect(later.weeksInAverage).toBe(2);
-    expect(later.avg?.outbound).toBeCloseTo((103 + 42) / 2, 6);
-  });
-  it("caps the average at 13 weeks and has no average in Liz's first week", () => {
-    expect(buildLizCalls([], "2027-06-01").weeksInAverage).toBe(13);
-    const first = buildLizCalls([], "2026-12-02");
-    expect(first.avg).toBeNull();
-    expect(first.lastWeek).toBeNull();
   });
 });

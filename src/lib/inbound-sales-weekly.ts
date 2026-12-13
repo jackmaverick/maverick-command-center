@@ -1,3 +1,5 @@
+import type { CsrWeekly } from "./inbound-sales-csr";
+
 // Weekly-only helpers for /inbound-sales. Pure functions: the API route feeds them SELECT results.
 // Week convention: Monday to Sunday in America/Chicago. A "complete" week is one that has fully ended.
 
@@ -114,42 +116,6 @@ export function buildDayByDay(rows: DailyCrmRow[], today: string): DayByDay {
   };
 }
 
-export type WeekCohort = { weekStart: string; complete: boolean; leads: number; booked: number; sold: number };
-export type WeeklyCohorts = {
-  weeks: WeekCohort[]; // the 13 average weeks plus the current (incomplete) one
-  avg: { leads: number; booked: number; sold: number; bookedRate: number | null };
-  weeksInAverage: number;
-};
-
-/** Buckets daily cohort rows (jobs created that day) into Mon–Sun weeks; the average uses complete weeks only. */
-export function buildWeeklyCohorts(rows: DailyCohortRow[], today: string): WeeklyCohorts {
-  const thisWeekStart = weekStartOf(today);
-  const first = averageStartOf(today);
-  const buckets = new Map<string, WeekCohort>();
-  for (let ws = first; ws <= thisWeekStart; ws = addDays(ws, 7)) buckets.set(ws, { weekStart: ws, complete: ws < thisWeekStart, leads: 0, booked: 0, sold: 0 });
-  for (const r of rows) {
-    const b = buckets.get(weekStartOf(r.day));
-    if (!b) continue;
-    b.leads += r.leads;
-    b.booked += r.booked;
-    b.sold += r.sold;
-  }
-  const weeks = [...buckets.values()];
-  const done = weeks.filter((w) => w.complete);
-  const n = done.length;
-  const total = (k: "leads" | "booked" | "sold") => sum(done.map((w) => w[k]));
-  return {
-    weeks,
-    weeksInAverage: n,
-    avg: {
-      leads: n ? total("leads") / n : 0,
-      booked: n ? total("booked") / n : 0,
-      sold: n ? total("sold") / n : 0,
-      bookedRate: total("leads") > 0 ? total("booked") / total("leads") * 100 : null,
-    },
-  };
-}
-
 export type SourceCountRow = { label: string; last_week: number; this_week: number };
 export type SourceCount = { label: string; count: number };
 export type SourceDistribution = { thisWeek: SourceCount[]; lastWeek: SourceCount[] };
@@ -167,58 +133,15 @@ export function buildSourceDistribution(rows: SourceCountRow[]): SourceDistribut
   return { thisWeek: pick("this_week"), lastWeek: pick("last_week") };
 }
 
-/** Liz's first full week on the phones (scorecard window starts Mon 11/30; one stray call the week of 11/16). */
+/** Liz's first full week on the phones (scorecard window starts Mon 11/30; one stray call the week of 11/16). Also used by the monthly tab. */
 export const LIZ_START_WEEK = "2026-11-30";
-
-export type LizCallRow = { week_start: string; outbound: number; outbound_conversations: number; inbound_answered: number };
-export type LizCallWeek = { totalCalls: number; outbound: number; outboundConversations: number; inboundAnswered: number };
-export type LizCalls = {
-  thisWeekStart: string;
-  lastWeekStart: string;
-  thisWeek: LizCallWeek;
-  lastWeek: LizCallWeek | null; // null if last week was before Liz started
-  avg: LizCallWeek | null; // null until one complete week exists
-  weeksInAverage: number; // complete weeks since LIZ_START_WEEK, capped at AVERAGE_WEEKS
-  averageStart: string | null;
-};
-
-const toWeek = (r: LizCallRow | undefined): LizCallWeek => {
-  const outbound = r?.outbound ?? 0;
-  const inboundAnswered = r?.inbound_answered ?? 0;
-  return { totalCalls: outbound + inboundAnswered, outbound, outboundConversations: r?.outbound_conversations ?? 0, inboundAnswered };
-};
-
-/** Weekly Liz call metrics: this week vs last week vs the average of complete weeks since she started (max 13). */
-export function buildLizCalls(rows: LizCallRow[], today: string, startWeek: string = LIZ_START_WEEK): LizCalls {
-  const byWeek = new Map(rows.map((r) => [r.week_start, r]));
-  const thisWeekStart = weekStartOf(today);
-  const lastWeekStart = addDays(thisWeekStart, -7);
-  const avgStart = [averageStartOf(today), startWeek].sort()[1];
-  const weeks: string[] = [];
-  for (let ws = avgStart; ws < thisWeekStart; ws = addDays(ws, 7)) weeks.push(ws);
-  const n = weeks.length;
-  const keys = ["totalCalls", "outbound", "outboundConversations", "inboundAnswered"] as const;
-  let avg: LizCallWeek | null = null;
-  if (n > 0) {
-    const ws = weeks.map((w) => toWeek(byWeek.get(w)));
-    avg = Object.fromEntries(keys.map((k) => [k, sum(ws.map((w) => w[k])) / n])) as LizCallWeek;
-  }
-  return {
-    thisWeekStart,
-    lastWeekStart,
-    thisWeek: toWeek(byWeek.get(thisWeekStart)),
-    lastWeek: lastWeekStart >= startWeek ? toWeek(byWeek.get(lastWeekStart)) : null,
-    avg,
-    weeksInAverage: n,
-    averageStart: n > 0 ? avgStart : null,
-  };
-}
 
 export type InboundWeeklyResponse = {
   generatedAt: string;
   timeZone: string;
+  /** Day-by-day clean lead creations (this week vs last week vs weekday average), from metrics.v_csr_clean_leads. */
   crm: DayByDay;
-  cohorts: WeeklyCohorts;
   sources: SourceDistribution;
-  lizCalls: LizCalls;
+  /** Canonical CSR scorecard from the metrics.v_csr_* views and csr_weekly_coaching. */
+  csr: CsrWeekly;
 };
