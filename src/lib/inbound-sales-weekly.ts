@@ -1,4 +1,5 @@
 import type { CsrWeekly } from "./inbound-sales-csr";
+import type { SpeedToAppt } from "./inbound-sales-speed-to-appt";
 
 // Weekly-only helpers for /inbound-sales. Pure functions: the API route feeds them SELECT results.
 // Week convention: Monday to Sunday in America/Chicago. A "complete" week is one that has fully ended.
@@ -144,4 +145,6 @@ export type InboundWeeklyResponse = {
   sources: SourceDistribution;
   /** Canonical CSR scorecard from the metrics.v_csr_* views and csr_weekly_coaching. */
   csr: CsrWeekly;
+  /** Speed to appointment (team + Liz, current week + 7 prior), from metrics.v_csr_speed_to_appt_weekly. */
+  speedToAppt: SpeedToAppt;
 };

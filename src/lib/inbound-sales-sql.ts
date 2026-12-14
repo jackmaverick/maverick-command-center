@@ -102,3 +102,21 @@ export const SOURCE_MONTHLY_SQL = `
   FROM metrics.v_sales_funnel_jobs
   WHERE created_ct >= $1::date
   GROUP BY 1, 2`;
+
+/*
+ * Speed to appointment (Sales Metrics Manager's SPEED_TO_APPT_UI_SPEC): team and Liz rows for the current week + 7 prior.
+ * $1 = first Monday to read (current Monday - 49 days, CT). Aggregate counts only. Numerics are cast to float8 so pg sends numbers,
+ * and dates are formatted in SQL so pg does not send Date objects. About 1 s.
+ */
+export const SPEED_TO_APPT_WEEKLY_SQL = `
+  SELECT to_char(week_start, 'YYYY-MM-DD') AS week_start, to_char(week_end, 'YYYY-MM-DD') AS week_end, is_current_week, scope,
+         leads::int, booked::int, booked_pct::float8, median_hours_to_book::float8, avg_hours_to_book::float8,
+         booked_within_1h::int, booked_within_24h::int, booked_within_48h::int,
+         pct_within_1h::float8, pct_within_24h::float8, pct_within_48h::float8,
+         leads_aged_1h::int, leads_aged_24h::int, leads_aged_48h::int,
+         pct_within_1h_aged::float8, pct_within_24h_aged::float8, pct_within_48h_aged::float8,
+         appts_with_start::int, median_days_to_appt::float8, avg_days_to_appt::float8,
+         booked_before_lead::int, appt_start_missing::int, appt_start_before_lead::int
+  FROM metrics.v_csr_speed_to_appt_weekly
+  WHERE week_start >= $1::date AND scope IN ('team', 'liz')
+  ORDER BY week_start, scope`;

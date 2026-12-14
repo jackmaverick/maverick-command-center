@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowDownToLine, ArrowRight, CalendarDays, Check, ChevronDown, ShieldCheck, Target, TrendingUp, Users, Zap } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, CalendarClock, CalendarDays, Check, ChevronDown, ShieldCheck, Target, TrendingUp, Users, Zap } from "lucide-react";
 import { CoachingCard, KpiTileBody, LizCallsSection, TrendWorkspace } from "./csr-views";
+import { SpeedToApptTileBody, SpeedToApptWorkspace } from "./speed-to-appt-views";
 import { SourceMix, WeeklyCrmChart, shortDate, weekRange, type WeeklyState } from "./weekly-views";
 
 const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -15,6 +16,7 @@ const metrics = [
   { id: "ticket", title: "Avg signed sale ticket", unit: "USD per signed sale", icon: ArrowDownToLine, caption: "Contract value of the jobs sold that week", definition: "Average of the approved estimate total (else the last estimate) over jobs that first entered a sold status that week, amounts above $0 only." },
   { id: "canceled", title: "Canceled sold job rate", unit: "% of jobs sold that week", icon: ShieldCheck, caption: "Protect the quality of the sale", definition: "Jobs sold that week that later moved to Lost or Dead ÷ jobs sold that week. There is no cancel-reason field and the counts are small, so read the count." },
   { id: "speed", title: "Speed to lead", unit: "median minutes to first response", icon: Zap, caption: "Time from inquiry to first human response", definition: "Median clock minutes from the first inbound call, text or AnswerConnect call (7 days before to 2 hours after the job was created) to a live answer (0 min) or the first human outbound call or text. Web-form, Hatch and ReferPro leads have no intake timestamp yet, so coverage is partial and will rise once received_at is captured." },
+  { id: "appt", title: "Speed to appointment", unit: "median time from lead to booked appointment", icon: CalendarClock, caption: "Time from a new lead to its first booked appointment, all staff and Liz", definition: "Clock hours from the lead (JobNimbus job) being created to the first approved appointment task being created on that job; credit goes to the task creator. The headline is the median for the last complete week across all staff; % booked within 1h / 24h / 48h is out of all clean leads created that week, booked or not. Liz's line counts only leads whose first appointment task she created, out of the same leads. This week so far uses only leads at least 24 hours old, with N shown. A booking logged before the job record counts as 0 hours. Clock hours, not business hours: leads that arrive outside Mon-Fri 8-5 CT book much slower. Source: metrics.v_csr_speed_to_appt_weekly." },
 ] as const;
 
 /** Day-by-day creations and lead sources, both on the same clean basis as the leads KPI. */
@@ -59,20 +61,20 @@ export function InboundSalesView({ state }: { state: WeeklyState }) {
 
         <section aria-labelledby="scorecard-heading">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 id="scorecard-heading" className="text-sm font-semibold">Weekly performance <span className="ml-2 font-normal text-slate-500">/ seven KPIs · last week vs weekly average</span></h2>
+            <h2 id="scorecard-heading" className="text-sm font-semibold">Weekly performance <span className="ml-2 font-normal text-slate-500">/ eight KPIs · last week vs weekly average</span></h2>
             <span className="text-xs text-slate-400">Select a metric to explore its trend</span>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {metrics.map((metric, index) => {
+            {metrics.map((metric) => {
               const Icon = metric.icon;
               const active = selectedMetric === metric.id;
               return (
-                <button type="button" key={metric.id} onClick={() => setSelectedMetric(metric.id)} aria-pressed={active} className={"group relative flex min-h-48 flex-col overflow-hidden rounded-2xl border p-5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-300 " + (index === 0 ? "sm:col-span-2 " : "") + (active ? "border-teal-300/40 bg-gradient-to-br from-[#18343c] to-[#131e2b]" : "border-white/10 bg-[#111a26] hover:border-white/25 hover:bg-[#162130]")}>
+                <button type="button" key={metric.id} onClick={() => setSelectedMetric(metric.id)} aria-pressed={active} className={"group relative flex min-h-48 flex-col overflow-hidden rounded-2xl border p-5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-300 " + (active ? "border-teal-300/40 bg-gradient-to-br from-[#18343c] to-[#131e2b]" : "border-white/10 bg-[#111a26] hover:border-white/25 hover:bg-[#162130]")}>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-sm font-medium text-slate-200">{metric.title}</span>
                     <span className="flex items-center gap-2">{metric.id === "close" ? <span className="rounded-full border border-teal-200/30 bg-teal-200/10 px-2 py-0.5 text-[10px] text-teal-100">Target 40%</span> : null}<Icon className={"size-4 shrink-0 " + (active ? "text-teal-300" : "text-slate-500")} aria-hidden="true" /></span>
                   </div>
-                  <KpiTileBody id={metric.id} state={state} />
+                  {metric.id === "appt" ? <SpeedToApptTileBody state={state} /> : <KpiTileBody id={metric.id} state={state} />}
                   <p className="mt-auto pt-3 text-[11px] text-slate-500">{metric.unit}</p>
                 </button>
               );
@@ -86,7 +88,7 @@ export function InboundSalesView({ state }: { state: WeeklyState }) {
             <span className="rounded-md border border-white/10 px-2.5 py-1 text-[10px] uppercase tracking-wider text-slate-400">Weekly · Mon–Sun, Central</span>
           </div>
           <div className="px-5 pb-5 pt-4 sm:px-6" aria-live="polite">
-            <TrendWorkspace state={state} metricId={selected.id} />
+            {selected.id === "appt" ? <SpeedToApptWorkspace state={state} /> : <TrendWorkspace state={state} metricId={selected.id} />}
           </div>
         </section>
 
@@ -105,7 +107,7 @@ export function InboundSalesView({ state }: { state: WeeklyState }) {
           </div>
           <div className="m-5 rounded-xl border border-white/10 bg-[#0d1520] p-4 sm:m-6"><p className="text-xs font-medium text-slate-300">Periods and averages</p><p className="mt-2 text-xs leading-6 text-slate-400">Weekly only: the last completed Monday–Sunday in America/Chicago is the headline, this week so far is shown as in progress, and the weekly average is the trailing 13 complete weeks. Rates are recalculated from counts, never averaged across weeks. Liz&apos;s bookings, booked rate and calls average only the complete weeks since she started (Nov 30), so those averages grow toward 13 weeks. Rates with an empty denominator show —, never 0%.</p></div>
         </section>
-        <footer className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[10px] text-slate-500"><span>Maverick Command Center <span className="mx-2 text-slate-700">/</span> Inbound sales</span><span className="flex items-center gap-2">Weekly review <ArrowRight className="size-3" aria-hidden="true" /> Source: metrics.v_csr_weekly_kpis, v_csr_calls_weekly, csr_weekly_coaching</span></footer>
+        <footer className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[10px] text-slate-500"><span>Maverick Command Center <span className="mx-2 text-slate-700">/</span> Inbound sales</span><span className="flex items-center gap-2">Weekly review <ArrowRight className="size-3" aria-hidden="true" /> Source: metrics.v_csr_weekly_kpis, v_csr_calls_weekly, v_csr_speed_to_appt_weekly, csr_weekly_coaching</span></footer>
       </div>
     </div>
   );
