@@ -1,0 +1,318 @@
+"use client";
+
+import type { ReactNode } from "react";
+import Link from "next/link";
+import { useMonthlyData, type MonthlyState } from "@/app/monthly-pace/monthly-views";
+import { n1, useWeeklyData, type WeeklyState } from "@/app/inbound-sales/weekly-views";
+import { fmtMinutes } from "@/app/inbound-sales/csr-views";
+import {
+  buildLizScorecard, shortDay, shortHours,
+  type ApptTrendPoint, type LizScorecardModel, type NumTrio, type RatioCard,
+} from "@/lib/liz-scorecard";
+import { fmtApptPct, formatHoursToBook, SPEED_TO_APPT_CAVEATS } from "@/lib/inbound-sales-speed-to-appt";
+
+const pct = (v: number | null | undefined) => (v === null || v === undefined ? "—" : v.toFixed(1) + "%");
+const count = (v: number | null | undefined) => (v === null || v === undefined ? "—" : n1(v));
+const money = (v: number | null) => (v === null ? "—" : "$" + Math.round(v).toLocaleString("en-US"));
+const ofN = (num: number | null, den: number | null) => (num === null || den === null ? "—" : num + " of " + den);
+const range = (start: string | null, end: string | null) => (start && end ? shortDay(start) + "–" + shortDay(end) : "—");
+const small = (den: number | null) => den !== null && den < 5;
+
+function Pill({ children, tone = "slate" }: { children: ReactNode; tone?: "slate" | "amber" | "teal" }) {
+  const cls = tone === "amber" ? "border-amber-200/30 bg-amber-200/10 text-amber-100" : tone === "teal" ? "border-teal-300/30 bg-teal-300/10 text-teal-100" : "border-white/15 text-slate-400";
+  return <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider ${cls}`}>{children}</span>;
+}
+
+function Status({ text }: { text: string }) {
+  return <p className="rounded-2xl border border-dashed border-white/15 px-5 py-10 text-center text-sm text-slate-400" role="status">{text}</p>;
+}
+
+function HeroPanel({ kicker, when, bookings, split, rate, rateDetail, accent }: { kicker: string; when: string; bookings: string; split: string; rate: string; rateDetail: string; accent: string }) {
+  return (
+    <article className={`rounded-2xl border border-white/10 bg-[#101820] p-4 ${accent}`}>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">{kicker}</p>
+      <p className="mt-1 text-[11px] text-slate-500">{when}</p>
+      <p className="mt-4 text-4xl font-semibold tabular-nums tracking-tight text-white">{bookings}</p>
+      <p className="mt-1 text-xs text-slate-400">{split}</p>
+      <p className="mt-4 text-2xl font-medium tabular-nums text-teal-100">{rate}</p>
+      <p className="mt-1 text-[11px] leading-4 text-slate-500">{rateDetail}</p>
+    </article>
+  );
+}
+
+function splitLine(inspections: number | null, sales: number | null): string {
+  if (inspections === null || sales === null) return "—";
+  const insp = n1(inspections) + (inspections === 1 ? " inspection" : " inspections");
+  const appt = n1(sales) + (sales === 1 ? " sales appointment" : " sales appointments");
+  return insp + " · " + appt;
+}
+
+function CallRow({ label, thisWeek, lastWeek, average, strong = false }: { label: string; thisWeek: number | null; lastWeek: number | null; average: number | null; strong?: boolean }) {
+  return (
+    <div className="grid grid-cols-4 items-baseline gap-2 border-t border-white/10 py-3">
+      <p className={`min-w-0 text-xs leading-4 ${strong ? "font-semibold text-white" : "text-slate-300"}`}>{label}</p>
+      <p className="text-right font-mono text-base tabular-nums text-teal-100">{count(thisWeek)}</p>
+      <p className="text-right font-mono text-base tabular-nums text-white">{count(lastWeek)}</p>
+      <p className="text-right font-mono text-base tabular-nums text-amber-200">{count(average)}</p>
+    </div>
+  );
+}
+
+function RatioBody({ card, target }: { card: RatioCard; target?: number }) {
+  const gap = target !== undefined && card.lastPct !== null ? card.lastPct - target : null;
+  return (
+    <>
+      <p className="mt-3 text-3xl font-semibold tabular-nums text-white">{pct(card.lastPct)}</p>
+      <p className="mt-1 text-[11px] text-slate-500">Last week · {ofN(card.lastNum, card.lastDen)}{small(card.lastDen) ? " · small sample" : ""}</p>
+      <p className="mt-3 text-xs text-slate-300">This week so far <span className="font-mono text-teal-100">{pct(card.thisPct)}</span> <span className="text-slate-500">({ofN(card.thisNum, card.thisDen)})</span>{small(card.thisDen) ? <span className="text-amber-100"> · small sample</span> : null}</p>
+      <p className="mt-1 text-xs text-slate-300">Team average <span className="font-mono text-amber-200">{pct(card.averagePct)}</span> <span className="text-slate-500">({ofN(card.averageNum, card.averageDen)} · {card.averageWeeks} complete weeks)</span></p>
+      {gap !== null && target !== undefined ? <p className="mt-2 text-[11px] text-slate-400">{Math.abs(gap) < 0.05 ? "On the " + target + "% target" : Math.abs(gap).toFixed(1) + " pts " + (gap < 0 ? "under" : "over") + " the " + target + "% target"}</p> : null}
+    </>
+  );
+}
+
+function TicketBody({ ticket }: { ticket: LizScorecardModel["ticket"] }) {
+  return (
+    <>
+      <p className="mt-3 text-3xl font-semibold tabular-nums text-white">{money(ticket.lastWeek)}</p>
+      <p className="mt-1 text-[11px] text-slate-500">Last week · n={ticket.lastN ?? "—"}{small(ticket.lastN) ? " · small sample" : ""}</p>
+      <p className="mt-3 text-xs text-slate-300">This week so far <span className="font-mono text-teal-100">{money(ticket.thisWeek)}</span> <span className="text-slate-500">(n={ticket.thisN ?? "—"})</span>{small(ticket.thisN) ? <span className="text-amber-100"> · small sample</span> : null}</p>
+      <p className="mt-1 text-xs text-slate-300">Team average <span className="font-mono text-amber-200">{money(ticket.average)}</span> <span className="text-slate-500">(n={ticket.averageN} · {ticket.averageWeeks} complete weeks)</span></p>
+    </>
+  );
+}
+
+function SpeedTrend({ points }: { points: ApptTrendPoint[] }) {
+  if (points.length === 0) return <p className="text-xs text-slate-500">No weekly speed-to-appointment rows yet.</p>;
+  return (
+    <div>
+      <div className="grid grid-cols-8 gap-1" role="img" aria-label="Liz median hours to book, eight weeks. Blank weeks are gaps, not zero.">
+        {points.map((p) => (
+          <div key={p.weekStart} className="min-w-0" role="img" aria-label={"Week of " + shortDay(p.weekStart) + (p.isCurrent ? ", so far" : "") + (p.gap ? ", gap, no bookings by Liz" : ", median " + formatHoursToBook(p.lizMedianHours)) + ", " + p.lizBooked + " of " + p.lizLeads + " leads" + (p.beforeLiz ? ", before Nov 30" : "")}>
+            <div className="flex h-16 items-end">
+              {p.gap || p.barPercent === null ? (
+                <div className="w-full border-t border-dashed border-slate-500" />
+              ) : (
+                <div className={"w-full rounded-t-sm " + (p.isCurrent ? "border border-dashed border-teal-300 bg-teal-300/20" : p.beforeLiz ? "bg-slate-500/70" : "bg-teal-300")} style={{ height: Math.max(p.barPercent, 10) + "%" }} />
+              )}
+            </div>
+            <p className="mt-1 text-center text-[10px] leading-tight text-slate-200">{p.gap ? "gap" : shortHours(p.lizMedianHours)}</p>
+            <p className="text-center text-[9px] leading-tight text-slate-500">{p.isCurrent ? "so far" : shortDay(p.weekStart).replace(" ", "\u00a0")}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-[10px] leading-4 text-slate-500">Eight weeks, oldest left. A gap is a week Liz booked nothing, drawn blank rather than as zero. Hollow bar is this week so far. Gray bars are before Nov 30.</p>
+    </div>
+  );
+}
+
+function Coaching({ model }: { model: LizScorecardModel }) {
+  const note = model.coaching;
+  return (
+    <section aria-labelledby="coaching-heading" className="rounded-2xl border border-white/10 bg-[#111a26] p-4 sm:p-5">
+      <h2 id="coaching-heading" className="text-sm font-semibold text-white">Weekly coaching note</h2>
+      {!note ? (
+        <p className="mt-4 rounded-xl border border-dashed border-white/15 px-4 py-6 text-sm leading-6 text-slate-400">No coaching note yet. When the weekly review is written, what Liz did well and what she could improve will show up here.</p>
+      ) : (
+        <div className="mt-3">
+          <p className="text-[11px] text-slate-500">Week of {shortDay(note.weekStart)}–{shortDay(addDaysLocal(note.weekStart, 6))}{note.callsReviewed !== null ? " · " + note.callsReviewed + " calls reviewed" : ""}{note.updatedBy ? " · " + note.updatedBy : ""}</p>
+          {note.summary ? <p className="mt-3 text-sm leading-6 text-slate-300">{note.summary}</p> : null}
+          <div className="mt-4 grid gap-3 md:grid-cols-2">
+            <NoteList title="Did well" items={note.wentWell} tone="good" />
+            <NoteList title="Could improve" items={note.toImprove} tone="improve" />
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function addDaysLocal(day: string, n: number): string {
+  const ms = Date.parse(day + "T00:00:00Z") + n * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function NoteList({ title, items, tone }: { title: string; items: string[]; tone: "good" | "improve" }) {
+  const box = tone === "good" ? "border-emerald-300/20 bg-emerald-300/[0.05]" : "border-amber-200/20 bg-amber-200/[0.05]";
+  const head = tone === "good" ? "text-emerald-200" : "text-amber-100";
+  return (
+    <div className={`rounded-xl border p-3 ${box}`}>
+      <h3 className={`text-[11px] font-semibold uppercase tracking-wider ${head}`}>{title}</h3>
+      {items.length === 0 ? <p className="mt-2 text-xs text-slate-500">Nothing noted.</p> : (
+        <ul className="mt-2 list-disc space-y-2 pl-4 text-xs leading-5 text-slate-200">{items.map((item, i) => <li key={i + item.slice(0, 24)} className="break-words">{item}</li>)}</ul>
+      )}
+    </div>
+  );
+}
+
+function MonthlySection({ monthly, model }: { monthly: MonthlyState; model: LizScorecardModel }) {
+  return (
+    <section aria-labelledby="pace-heading" className="rounded-2xl border border-white/10 bg-[#111a26] p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="pace-heading" className="text-sm font-semibold text-white">Monthly pace</h2>
+        <Pill>Liz · calls</Pill>
+      </div>
+      {monthly.status === "loading" && <p className="mt-4 text-xs text-slate-500" role="status">Loading monthly pace…</p>}
+      {monthly.status === "error" && <p className="mt-4 text-xs text-slate-500">Could not load monthly pace. Refresh to retry.</p>}
+      {monthly.status === "ready" && model.monthly && <MonthlyBody pace={model.monthly} />}
+    </section>
+  );
+}
+
+function MonthlyBody({ pace }: { pace: NonNullable<LizScorecardModel["monthly"]> }) {
+  const month = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][Number(pace.monthStart.slice(5, 7)) - 1];
+  const elapsed = Math.round((pace.daysElapsed / pace.daysInMonth) * 100);
+  return (
+    <div className="mt-3">
+      <p className="text-xs text-slate-400">{month} · day {pace.daysElapsed} of {pace.daysInMonth}</p>
+      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10" aria-hidden="true"><div className="h-full bg-teal-300" style={{ width: elapsed + "%" }} /></div>
+      <p className="mt-3 text-[11px] leading-5 text-slate-500">{pace.goalsSet ? "A monthly goal is set for at least one metric." : "No monthly goal is set."} November is a partial month for Liz (she started Nov 30), so there is no trailing-month average yet. The projection is a straight line from calls so far.</p>
+      <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {pace.calls.map((row) => (
+          <div key={row.id} className="min-w-0 rounded-xl border border-white/10 bg-black/20 p-3">
+            <p className="text-[10px] uppercase tracking-wider text-slate-500">{row.label}</p>
+            <p className="mt-2 text-2xl font-semibold tabular-nums text-white">{n1(row.mtd)}</p>
+            <p className="mt-1 text-[11px] text-slate-400">Pace <span className="font-mono text-teal-100">{n1(row.projected)}</span></p>
+            <p className="mt-1 text-[10px] leading-4 text-slate-500">{row.lastMonth === null ? "No last month" : "Last month " + n1(row.lastMonth) + (row.lastMonthPartial ? " · partial" : "")}{row.trailingAvg === null ? "" : " · avg " + n1(row.trailingAvg)}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-4 text-[11px] leading-5 text-slate-500"><Pill>Proxy</Pill> <span className="ml-2">Team strict booked rate this month is {pct(pace.teamStrictBooked.rate)} ({pace.teamStrictBooked.booked} of {pace.teamStrictBooked.leads} jobs). That rate uses status history for all staff. Liz&apos;s booked rate above counts the first appointment task she created.</span></p>
+    </div>
+  );
+}
+
+function column(trio: NumTrio, which: "thisWeek" | "lastWeek" | "average"): number | null {
+  return trio[which];
+}
+
+export function LizScorecardView({ weekly, monthly }: { weekly: WeeklyState; monthly: MonthlyState }) {
+  if (weekly.status === "loading") return <Status text="Loading Liz's scorecard…" />;
+  if (weekly.status === "error") return <Status text="Could not load Liz's scorecard. Refresh to retry." />;
+  const model = buildLizScorecard(weekly.data, monthly.status === "ready" ? monthly.data : null);
+  const speed = model.speedToLead;
+  const appt = model.speedToAppt;
+  return (
+    <div className="mx-auto max-w-5xl space-y-5 pb-8 text-[#e6edf3]">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="grid size-12 shrink-0 place-items-center rounded-2xl border border-teal-300/40 bg-teal-300/10 text-sm font-semibold tracking-wide text-teal-100" aria-hidden="true">LZ</div>
+          <div className="min-w-0">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-teal-300">Inside sales · CSR</p>
+            <h1 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">Liz&apos;s Sales Scorecard</h1>
+          </div>
+        </div>
+        <p className="max-w-xs text-[11px] leading-5 text-slate-500">Monday–Sunday, Central time. Her average is {model.herAverage.label}. The company view is on <Link href="/inbound-sales" className="text-teal-200 underline-offset-2 hover:underline">Weekly / Daily</Link>.</p>
+      </header>
+
+      <section aria-label="This week so far, last week, and her average">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold">Bookings and booked rate</h2>
+          <Pill tone="teal">Liz</Pill>
+        </div>
+        <div className="grid gap-3 md:grid-cols-3">
+          <HeroPanel accent="border-t-2 border-t-teal-300" kicker="This week so far" when={range(model.thisWeekStart, model.thisWeekEnd)} bookings={count(column(model.bookings.total, "thisWeek"))} split={splitLine(column(model.bookings.inspections, "thisWeek"), column(model.bookings.salesAppts, "thisWeek"))} rate={pct(model.bookedRate.thisPct)} rateDetail={ofN(model.bookedRate.thisBooked, model.bookedRate.thisLeads) + " leads · still rising"} />
+          <HeroPanel accent="border-t-2 border-t-white" kicker="Last week" when={range(model.lastWeekStart, model.lastWeekEnd)} bookings={count(column(model.bookings.total, "lastWeek"))} split={splitLine(column(model.bookings.inspections, "lastWeek"), column(model.bookings.salesAppts, "lastWeek"))} rate={pct(model.bookedRate.lastPct)} rateDetail={ofN(model.bookedRate.lastBooked, model.bookedRate.lastLeads) + " leads"} />
+          <HeroPanel accent="border-t-2 border-t-amber-200" kicker="Her average" when={model.herAverage.label} bookings={count(column(model.bookings.total, "average"))} split={splitLine(column(model.bookings.inspections, "average"), column(model.bookings.salesAppts, "average"))} rate={pct(model.bookedRate.averagePct)} rateDetail={ofN(model.bookedRate.averageBooked, model.bookedRate.averageLeads) + " leads · complete weeks only"} />
+        </div>
+        <p className="mt-3 text-[11px] leading-5 text-slate-500">A booking is the first approved appointment task Liz created on a clean lead, dated when she created it. Inspections and sales appointments are the two kinds. A later reschedule does not count again. Booked rate is leads created that week which she booked, at any later time, divided by that week&apos;s inbound leads. Assigned-to is ignored.</p>
+      </section>
+
+      <section aria-labelledby="calls-heading" className="rounded-2xl border border-white/10 bg-[#111a26] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="calls-heading" className="text-sm font-semibold">Calls</h2>
+          <Pill tone="teal">Liz</Pill>
+        </div>
+        <p className="mt-1 text-[11px] text-slate-500">Customer-facing calls she placed or answered. Average: {model.calls.weeksInAverage} complete {model.calls.weeksInAverage === 1 ? "week" : "weeks"}{model.calls.averageStart ? " since " + shortDay(model.calls.averageStart) : ""}.</p>
+        <div className="mt-3 grid grid-cols-4 gap-2 text-[10px] font-medium uppercase tracking-wider text-slate-500">
+          <span>Measure</span>
+          <span className="text-right">This week</span>
+          <span className="text-right">Last week</span>
+          <span className="text-right">Average</span>
+        </div>
+        {model.calls.lines.map((line) => <CallRow key={line.key} label={line.label} thisWeek={line.thisWeek} lastWeek={line.lastWeek} average={line.average} strong={line.key === "totalCalls"} />)}
+        <p className="mt-3 text-[11px] leading-5 text-slate-500">Connected means Quo recorded an answer and the call was not voicemail-like. A transcript proxy is used only when Quo left both answered time and handled-by blank. A conversation means the customer said 15 or more words, or took 2 or more turns, after Liz spoke. Total is outbound made plus inbound answered. Team, vendor, and internal-line calls stay out{model.calls.excludedThis !== null && model.calls.excludedLast !== null ? ": " + model.calls.excludedThis + " this week, " + model.calls.excludedLast + " last week" : ""}.</p>
+      </section>
+
+      <section aria-labelledby="outcomes-heading">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <h2 id="outcomes-heading" className="text-sm font-semibold">Outcomes around her appointments</h2>
+          <Pill>Team</Pill>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4">
+            <h3 className="text-sm text-slate-200">Held rate</h3>
+            <RatioBody card={model.held} />
+            <p className="mt-3 text-[11px] leading-5 text-slate-500">Team measure. Appointments with an approved task scheduled that week, only up to now, whose task is checked off.</p>
+          </article>
+          <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4">
+            <div className="flex items-center justify-between gap-2"><h3 className="text-sm text-slate-200">Close ratio</h3><Pill tone="teal">Target {model.close.targetPct}%</Pill></div>
+            <RatioBody card={model.close} target={model.close.targetPct} />
+            <div className="relative mt-3 h-1.5 rounded-full bg-white/10" aria-hidden="true">
+              <div className="absolute inset-y-0 left-0 rounded-full bg-teal-300/80" style={{ width: Math.min(model.close.lastPct ?? 0, 100) + "%" }} />
+              <div className="absolute inset-y-[-3px] w-0.5 bg-amber-200" style={{ left: model.close.targetPct + "%" }} />
+            </div>
+            <p className="mt-3 text-[11px] leading-5 text-slate-500">Team measure. Each job counts once, in the week of its first held appointment, and sold means sold today. Recent weeks are immature and still rise. The mark on the bar is the {model.close.targetPct}% target.</p>
+          </article>
+          <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4">
+            <h3 className="text-sm text-slate-200">Average signed ticket</h3>
+            <TicketBody ticket={model.ticket} />
+            <p className="mt-3 text-[11px] leading-5 text-slate-500">Team measure. Approved estimate, otherwise the last estimate, for jobs that first entered a sold status that week. Amounts above $0 only. A small n swings the average.</p>
+          </article>
+          <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4">
+            <h3 className="text-sm text-slate-200">Canceled-sold rate</h3>
+            <p className="mt-3 text-3xl font-semibold tabular-nums text-white">{ofN(model.canceled.lastNum, model.canceled.lastDen)}</p>
+            <p className="mt-1 text-[11px] text-slate-500">Last week · {pct(model.canceled.lastPct)}</p>
+            <p className="mt-3 text-xs text-slate-300">This week so far <span className="font-mono text-teal-100">{ofN(model.canceled.thisNum, model.canceled.thisDen)}</span> <span className="text-slate-500">({pct(model.canceled.thisPct)})</span></p>
+            <p className="mt-1 text-xs text-slate-300">Team average <span className="font-mono text-amber-200">{pct(model.canceled.averagePct)}</span> <span className="text-slate-500">({ofN(model.canceled.averageNum, model.canceled.averageDen)} · {model.canceled.averageWeeks} complete weeks)</span></p>
+            <p className="mt-3 text-[11px] leading-5 text-slate-500">Team measure. Jobs sold that week that later moved to Lost or Dead. There is no cancel-reason field, and the counts are small, so the count is the number to read.</p>
+          </article>
+        </div>
+      </section>
+
+      <section className="grid gap-3 lg:grid-cols-2">
+        <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">Speed to lead</h2><Pill>Team</Pill><Pill tone="amber">Partial coverage</Pill></div>
+          <p className="mt-3 text-3xl font-semibold tabular-nums text-white">{speed.lastMedianMin === null ? "—" : fmtMinutes(speed.lastMedianMin)}</p>
+          <p className="mt-1 text-[11px] text-slate-500">Last week median</p>
+          <p className="mt-3 text-xs text-slate-300">This week so far <span className="font-mono text-teal-100">{speed.thisMedianMin === null ? "—" : fmtMinutes(speed.thisMedianMin)}</span></p>
+          <p className="mt-1 text-xs text-slate-300">{speed.pooledWeeks}-week pooled median <span className="font-mono text-amber-200">{speed.pooledMedianMin === null ? "—" : fmtMinutes(speed.pooledMedianMin)}</span></p>
+          <p className="mt-3 text-[11px] leading-5 text-slate-400">Coverage last week: {ofN(speed.lastCovered, speed.lastLeads)} leads ({pct(speed.lastCoveragePct)}). This week so far: {ofN(speed.thisCovered, speed.thisLeads)} ({pct(speed.thisCoveragePct)}). {pct(speed.lastWithin15Pct)} of responded leads last week were inside 15 minutes.</p>
+          <p className="mt-2 text-[11px] leading-5 text-slate-500">Median clock minutes from the first inbound call, text, or AnswerConnect call to a live answer or the first human outbound call or text. The {speed.pooledWeeks}-week figure is one pooled median, not an average of the weekly medians. Coverage is partial: some clocks start from an estimated JobNimbus created time when no earlier arrival is known.</p>
+        </article>
+
+        <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">Speed to appointment</h2><Pill tone="teal">Liz</Pill></div>
+          <p className="mt-3 text-3xl font-semibold tabular-nums text-white">{formatHoursToBook(appt.lastLizMedianHours)}</p>
+          <p className="mt-1 text-[11px] text-slate-500">Last week median · her bookings</p>
+          <p className="mt-3 text-xs leading-5 text-slate-300"><span className="font-mono text-teal-100">{fmtApptPct(appt.lastLizPctWithin24h)}</span> of leads booked within 24h <span className="text-slate-500">(N={appt.lastLizLeads ?? "—"} leads, {appt.lastLizBooked ?? "—"} booked by Liz)</span></p>
+          <p className="mt-1 text-[11px] text-slate-500">1h {fmtApptPct(appt.lastLizPctWithin1h)} · 48h {fmtApptPct(appt.lastLizPctWithin48h)} · avg {appt.lastLizAvgHours === null ? "n/a" : n1(appt.lastLizAvgHours) + " h"}</p>
+          <p className="mt-2 text-[11px] leading-5 text-slate-400">This week so far: {appt.weekToDateText} (N={appt.weekToDateN} lead{appt.weekToDateN === 1 ? "" : "s"} 24h old){appt.weekToDateSmallSample ? " · small sample" : ""}</p>
+          <p className="mt-1 text-[11px] text-slate-500">Team last week: median {formatHoursToBook(appt.lastTeamMedianHours)}, {fmtApptPct(appt.lastTeamPctWithin24h)} within 24h (N={appt.lastTeamLeads ?? "—"}, {appt.lastTeamBooked ?? "—"} booked).</p>
+          <div className="mt-4"><SpeedTrend points={appt.trend} /></div>
+          <p className="mt-3 text-[11px] leading-5 text-slate-500">Clock hours from the lead being created to the first appointment task Liz created. Her percent is her share of all new leads that week. Her median is among the bookings she created. Leads that arrive outside Mon–Fri 8–5 CT book slower, and the start time is the JobNimbus created time.</p>
+        </article>
+      </section>
+
+      <MonthlySection monthly={monthly} model={model} />
+      <Coaching model={model} />
+
+      <details className="rounded-2xl border border-white/10 bg-[#0d1520] px-4 py-3 text-[11px] leading-5 text-slate-500">
+        <summary className="cursor-pointer text-xs text-slate-400">How these numbers are counted</summary>
+        <ul className="mt-3 list-disc space-y-1.5 pl-4">
+          <li>Weeks run Monday to Sunday, Central time, and the current week is in progress. Averages skip that week.</li>
+          <li>Her bookings, booked rate, and calls average {model.herAverage.label}. That window grows until 13 complete weeks.</li>
+          <li>Held rate, close ratio, signed ticket, canceled-sold, and speed to lead are team measures over {model.held.averageWeeks} complete weeks{model.held.averageStart && model.held.averageEnd ? " (" + shortDay(model.held.averageStart) + "–" + shortDay(model.held.averageEnd) + ")" : ""}.</li>
+          <li>Rates are pooled from the counts. They are not an average of the weekly percentages.</li>
+          {SPEED_TO_APPT_CAVEATS.map((line) => <li key={line}>{line}</li>)}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
+export function LizScorecardPage() {
+  const weekly = useWeeklyData();
+  const monthly = useMonthlyData();
+  return <LizScorecardView weekly={weekly} monthly={monthly} />;
+}
