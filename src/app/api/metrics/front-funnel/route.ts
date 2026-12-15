@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { queryOne } from "@/lib/db";
+import { unstable_cache } from "next/cache";
+import { getPool } from "@/lib/db";
 import {
   APPOINTMENT_SET_BROAD_DEFINITION,
   APPOINTMENT_SET_STRICT_DEFINITION,
@@ -26,10 +27,20 @@ import {
   salesFunnelJobsSql,
   statusFunnelStageJoinOn,
   statusFunnelStageSql,
+  type MetricsDateRange,
   type MetricsPeriod,
 } from "@/lib/front-funnel-metrics";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
+/** Server-side cache TTL for front-funnel responses (~5 minutes). */
+export const FRONT_FUNNEL_CACHE_REVALIDATE_SECONDS = 300;
+
+/** Cache key parts — period must be included so each window caches separately. */
+export function getFrontFunnelCacheKey(period: MetricsPeriod): string[] {
+  return ["metrics-front-funnel", period];
+}
 
 const REAL_CONVERSATION_SECONDS = 30;
 const BUSINESS_HOURS_DEFINITION =
@@ -810,59 +821,104 @@ SELECT
   (SELECT data FROM sales_summary) AS sales_summary
 `;
 
+async function queryFrontFunnelRow(
+  period: MetricsPeriod,
+  now: Date
+): Promise<{ row: MetricsRow; range: MetricsDateRange }> {
+  const range = getMetricsDateRange(period, now);
+  const createdDateBounds = getMetricsCreatedDateBounds(range);
+  const params = [
+    range.start.toISOString(),
+    range.end.toISOString(),
+    now.toISOString(),
+    createdDateBounds.startDate,
+    createdDateBounds.endDateExclusive,
+  ];
+
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    // Raise only this transaction above the pool's 12s default.
+    await client.query("SET LOCAL statement_timeout = '25s'");
+    // Allow the 25s statement_timeout to apply (pool query_timeout is 15s).
+    // @types/pg omits query_timeout on Client; runtime pg supports it.
+    (client as { query_timeout?: number }).query_timeout = 28_000;
+    const result = await client.query<MetricsRow>(SQL, params);
+    await client.query("COMMIT");
+
+    const row = result.rows[0];
+    if (!row) {
+      throw new Error("Front-funnel query returned no result");
+    }
+    return { row, range };
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Connection may already be closed; ignore rollback failures.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function buildFrontFunnelPayload(row: MetricsRow, range: MetricsDateRange) {
+  return {
+    period: {
+      key: range.key,
+      label: range.label,
+      start: range.start.toISOString(),
+      end: range.end.toISOString(),
+      timeZone: METRICS_TIME_ZONE,
+    },
+    definitions: {
+      approvedAt: METRIC_RULES_APPROVED_AT,
+      cleanLead: CLEAN_LEAD_DEFINITION,
+      automaticOpeners: AUTO_OPENER_DEFINITION,
+      conversation: `Real conversation = incoming text or completed call lasting at least ${REAL_CONVERSATION_SECONDS} seconds`,
+      appointmentSetBroad: APPOINTMENT_SET_BROAD_DEFINITION,
+      appointmentSetStrict: APPOINTMENT_SET_STRICT_DEFINITION,
+      insuranceSold: INSURANCE_SOLD_DEFINITION,
+      businessHours: BUSINESS_HOURS_DEFINITION,
+    },
+    funnel: row.funnel,
+    persistence: row.persistence,
+    contact: row.contact,
+    sources: row.sources,
+    missedCalls: row.missed_calls,
+    appointmentToEstimate: row.appointment_to_estimate,
+    coverage: row.coverage,
+    salesSummary: row.sales_summary,
+    caveats: {
+      missedCalls:
+        "Minimums only. The Supabase Quo copy undercounts missed calls: Quo showed 49 on Main for Sep 29–Oct 6, while Supabase contained 16.",
+    },
+  };
+}
+
+async function loadFrontFunnelMetrics(period: MetricsPeriod) {
+  const started = Date.now();
+  const { row, range } = await queryFrontFunnelRow(period, new Date());
+  const ms = Date.now() - started;
+  console.log(`[Front Funnel Metrics API] ok period=${period} ms=${ms}`);
+  return buildFrontFunnelPayload(row, range);
+}
+
 export async function GET(request: NextRequest) {
   try {
     const requestedPeriod = new URL(request.url).searchParams.get("period") ?? "reference";
     const period: MetricsPeriod = isMetricsPeriod(requestedPeriod)
       ? requestedPeriod
       : "reference";
-    const now = new Date();
-    const range = getMetricsDateRange(period, now);
-    const createdDateBounds = getMetricsCreatedDateBounds(range);
 
-    const row = await queryOne<MetricsRow>(SQL, [
-      range.start.toISOString(),
-      range.end.toISOString(),
-      now.toISOString(),
-      createdDateBounds.startDate,
-      createdDateBounds.endDateExclusive,
-    ]);
+    const payload = await unstable_cache(
+      async () => loadFrontFunnelMetrics(period),
+      getFrontFunnelCacheKey(period),
+      { revalidate: FRONT_FUNNEL_CACHE_REVALIDATE_SECONDS }
+    )();
 
-    if (!row) {
-      throw new Error("Front-funnel query returned no result");
-    }
-
-    return NextResponse.json({
-      period: {
-        key: range.key,
-        label: range.label,
-        start: range.start.toISOString(),
-        end: range.end.toISOString(),
-        timeZone: METRICS_TIME_ZONE,
-      },
-      definitions: {
-        approvedAt: METRIC_RULES_APPROVED_AT,
-        cleanLead: CLEAN_LEAD_DEFINITION,
-        automaticOpeners: AUTO_OPENER_DEFINITION,
-        conversation: `Real conversation = incoming text or completed call lasting at least ${REAL_CONVERSATION_SECONDS} seconds`,
-        appointmentSetBroad: APPOINTMENT_SET_BROAD_DEFINITION,
-        appointmentSetStrict: APPOINTMENT_SET_STRICT_DEFINITION,
-        insuranceSold: INSURANCE_SOLD_DEFINITION,
-        businessHours: BUSINESS_HOURS_DEFINITION,
-      },
-      funnel: row.funnel,
-      persistence: row.persistence,
-      contact: row.contact,
-      sources: row.sources,
-      missedCalls: row.missed_calls,
-      appointmentToEstimate: row.appointment_to_estimate,
-      coverage: row.coverage,
-      salesSummary: row.sales_summary,
-      caveats: {
-        missedCalls:
-          "Minimums only. The Supabase Quo copy undercounts missed calls: Quo showed 49 on Main for Sep 29–Oct 6, while Supabase contained 16.",
-      },
-    }, {
+    return NextResponse.json(payload, {
       headers: {
         "Cache-Control": "private, no-store",
       },

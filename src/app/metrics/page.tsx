@@ -242,26 +242,56 @@ function Section({
   );
 }
 
-function LoadingState() {
+export const DEFAULT_METRICS_PERIOD = "month";
+
+export function LoadingState() {
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" role="status" aria-live="polite">
+      <p className="rounded-md border border-[#388bfd]/40 bg-[#388bfd]/10 px-4 py-3 text-sm font-medium text-[#e6edf3]">
+        Loading funnel metrics... this can take ~10s
+      </p>
       {[1, 2, 3, 4, 5, 6].map((item) => (
-        <Skeleton key={item} className="h-48 w-full bg-[#161b22]" />
+        <Skeleton
+          key={item}
+          className="h-48 w-full border border-[#484f58] bg-[#30363d]"
+        />
       ))}
     </div>
   );
 }
 
+export function EmptyMetricsState() {
+  return (
+    <div
+      role="status"
+      className="rounded-lg border border-[#30363d] bg-[#161b22] p-5 text-sm text-[#e6edf3]"
+    >
+      <p className="font-medium">No funnel metrics available for this period.</p>
+      <p className="mt-1 text-[#8b949e]">
+        Try another date range, or refresh after the next sync.
+      </p>
+    </div>
+  );
+}
+
 export default function MetricsPage() {
-  const [period, setPeriod] = useState("reference");
-  const { data, isLoading, isError, refetch } = useQuery<MetricsData>({
+  const [period, setPeriod] = useState(DEFAULT_METRICS_PERIOD);
+  const { data, isLoading, isError, error, refetch } = useQuery<MetricsData>({
     queryKey: ["front-funnel-metrics", period],
     queryFn: async () => {
       const response = await fetch(
         `/api/metrics/front-funnel?period=${encodeURIComponent(period)}`,
         { cache: "no-store" }
       );
-      if (!response.ok) throw new Error("Failed to load front-funnel metrics");
+      if (response.status === 401) {
+        window.location.assign("/login?next=/metrics");
+        throw new Error("Unauthorized (HTTP 401)");
+      }
+      if (!response.ok) {
+        throw new Error(
+          `Failed to load front-funnel metrics (HTTP ${response.status})`
+        );
+      }
       return response.json();
     },
     staleTime: 30_000,
@@ -317,9 +347,16 @@ export default function MetricsPage() {
       {isError && (
         <ApiErrorState
           title="Front-funnel metrics could not be loaded"
+          message={
+            error instanceof Error
+              ? error.message
+              : "The data service did not respond. Try again in a moment."
+          }
           onRetry={() => void refetch()}
         />
       )}
+
+      {!isLoading && !isError && !data && <EmptyMetricsState />}
 
       {data && (
         <>
