@@ -4,7 +4,7 @@ import { getWeeklyCached } from "@/lib/inbound-sales-weekly-api";
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
-// The two heavy CSR views take ~8 s and ~4 s cold and run in parallel; this leaves room on a slow day.
+// Heavy CSR reads run sequentially on one leased connection; allow room for cold views.
 export const maxDuration = 60;
 
 /*

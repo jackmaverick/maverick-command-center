@@ -2,10 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { callRows, coachingRow, kpiRows } from "./inbound-sales-csr.fixture";
 import { speedToApptRows } from "./inbound-sales-speed-to-appt.fixture";
 
+let activeReads = 0;
+let peakReads = 0;
 const calls: { sql: string; params?: unknown[] }[] = [];
-vi.mock("@/lib/db", () => ({
-  queryReadOnly: async (sql: string, params?: unknown[]) => {
+vi.mock("@/lib/inbound-sales-db", () => ({
+  withInboundReadOnly: async (load: (read: (sql: string, params?: unknown[]) => Promise<unknown[]>) => Promise<unknown>) => load(async (sql: string, params?: unknown[]) => {
     calls.push({ sql, params });
+    activeReads++;
+    peakReads = Math.max(peakReads, activeReads);
+    await Promise.resolve();
+    activeReads--;
     if (sql.includes("v_csr_weekly_kpis")) return kpiRows;
     if (sql.includes("v_csr_calls_weekly")) return callRows;
     if (sql.includes("csr_weekly_coaching")) return [coachingRow];
@@ -14,13 +20,15 @@ vi.mock("@/lib/db", () => ({
     if (sql.includes("created_ct < $2")) return [{ label: "Website", last_week: 4, this_week: 5 }, { label: "Unknown", last_week: 2, this_week: 0 }];
     if (sql.includes("v_csr_clean_leads")) return [{ day: "2026-12-07", leads: 9, website: 1 }, { day: "2026-12-01", leads: 3, website: 0 }];
     throw new Error("unexpected query: " + sql);
-  },
+  }),
 }));
 
 import { getWeeklyCached, loadWeekly, weeklyCache, WEEKLY_CACHE_TTL_MS } from "./inbound-sales-weekly-api";
 
 beforeEach(() => {
   calls.length = 0;
+  activeReads = 0;
+  peakReads = 0;
   weeklyCache.clear();
 });
 
@@ -28,6 +36,7 @@ describe("loadWeekly", () => {
   it("runs the seven read-only queries once and assembles the response", async () => {
     const r = await loadWeekly("2026-12-11");
     expect(calls).toHaveLength(7);
+    expect(peakReads).toBe(1);
     expect(r.csr.lastWeek?.inboundLeads).toBe(18);
     expect(r.csr.avg.speedMedianMin).toBe(13.3);
     expect(r.csr.calls.thisWeek?.totalCalls).toBe(72);
