@@ -1,4 +1,4 @@
-import { queryReadOnly } from "@/lib/db";
+import { withInboundReadOnly } from "@/lib/inbound-sales-db";
 import {
   buildCsrWeekly,
   CSR_AVERAGE_WEEKS,
@@ -30,7 +30,7 @@ export const WEEKLY_CACHE_TTL_MS = 5 * 60 * 1000;
 export const weeklyCache = createTtlCache<InboundWeeklyResponse>({ ttlMs: WEEKLY_CACHE_TTL_MS, maxStaleMs: 30 * 60 * 1000 });
 
 /*
- * /inbound-sales weekly API. READ-ONLY: every statement is a plain SELECT inside a READ ONLY transaction (queryReadOnly).
+ * /inbound-sales weekly API. READ-ONLY: every statement is a plain SELECT inside a READ ONLY transaction.
  * No JobNimbus-synced or platform table is written. Aggregate counts and coaching text only: no homeowner names, phone numbers,
  * emails or addresses (coaching text is also scrubbed of phone numbers and emails).
  *
@@ -43,15 +43,15 @@ export const weeklyCache = createTtlCache<InboundWeeklyResponse>({ ttlMs: WEEKLY
 export async function loadWeekly(today: string = chicagoToday()): Promise<InboundWeeklyResponse> {
   const thisMonday = weekStartOf(today);
   const from = averageStartOf(today);
-  const [kpiRows, callRows, coachingRows, speedRows, daily, sources, apptRows] = await Promise.all([
-    queryReadOnly(CSR_KPIS_SQL),
-    queryReadOnly(CSR_CALLS_SQL),
-    queryReadOnly(CSR_COACHING_SQL),
-    queryReadOnly<{ median_min: number | null }>(CSR_SPEED_POOLED_SQL, [addDays(thisMonday, -7 * CSR_AVERAGE_WEEKS), thisMonday]),
-    queryReadOnly<{ day: string; leads: number; website: number }>(CSR_CLEAN_DAILY_SQL, [from, [...WEBSITE_LABELS]]),
-    queryReadOnly<SourceCountRow>(CSR_CLEAN_SOURCES_SQL, [addDays(thisMonday, -7), thisMonday]),
-    queryReadOnly(SPEED_TO_APPT_WEEKLY_SQL, [addDays(thisMonday, -7 * (SPEED_TO_APPT_TREND_WEEKS - 1))]),
-  ]);
+  const { kpiRows, callRows, coachingRows, speedRows, daily, sources, apptRows } = await withInboundReadOnly(async (read) => ({
+    kpiRows: await read(CSR_KPIS_SQL),
+    callRows: await read(CSR_CALLS_SQL),
+    coachingRows: await read(CSR_COACHING_SQL),
+    speedRows: await read<{ median_min: number | null }>(CSR_SPEED_POOLED_SQL, [addDays(thisMonday, -7 * CSR_AVERAGE_WEEKS), thisMonday]),
+    daily: await read<{ day: string; leads: number; website: number }>(CSR_CLEAN_DAILY_SQL, [from, [...WEBSITE_LABELS]]),
+    sources: await read<SourceCountRow>(CSR_CLEAN_SOURCES_SQL, [addDays(thisMonday, -7), thisMonday]),
+    apptRows: await read(SPEED_TO_APPT_WEEKLY_SQL, [addDays(thisMonday, -7 * (SPEED_TO_APPT_TREND_WEEKS - 1))]),
+  }));
   return {
     generatedAt: new Date().toISOString(),
     timeZone: INBOUND_TZ,

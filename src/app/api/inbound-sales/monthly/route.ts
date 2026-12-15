@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { withInboundReadOnly } from "@/lib/inbound-sales-db";
 import { COHORT_SQL, LIZ_CALLS_DAILY_SQL, SOURCE_MONTHLY_SQL } from "@/lib/inbound-sales-sql";
 import { chicagoToday, WEBSITE_LABELS, type DailyCohortRow } from "@/lib/inbound-sales-weekly";
 import { buildMonthlyResponse, buildWindows, LIZ_START_DAY, type DailyCallRow, type InboundMonthlyResponse, type MonthSourceRow } from "@/lib/inbound-sales-monthly";
@@ -7,6 +7,7 @@ import { buildMonthlyResponse, buildWindows, LIZ_START_DAY, type DailyCallRow, t
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
+export const maxDuration = 60;
 
 /*
  * /monthly-pace API. READ-ONLY: every statement is a plain SELECT. No JobNimbus-synced table is written.
@@ -22,11 +23,11 @@ export async function GET() {
     const today = chicagoToday();
     const w = buildWindows(today);
     const lizFrom = [w.queryFrom, LIZ_START_DAY].sort()[1];
-    const [cohorts, calls, sources] = await Promise.all([
-      query<DailyCohortRow>(COHORT_SQL, [w.queryFrom, [...WEBSITE_LABELS]]),
-      query<DailyCallRow>(LIZ_CALLS_DAILY_SQL, [lizFrom]),
-      query<MonthSourceRow>(SOURCE_MONTHLY_SQL, [w.queryFrom]),
-    ]);
+    const { cohorts, calls, sources } = await withInboundReadOnly(async (read) => ({
+      cohorts: await read<DailyCohortRow>(COHORT_SQL, [w.queryFrom, [...WEBSITE_LABELS]]),
+      calls: await read<DailyCallRow>(LIZ_CALLS_DAILY_SQL, [lizFrom]),
+      sources: await read<MonthSourceRow>(SOURCE_MONTHLY_SQL, [w.queryFrom]),
+    }));
     const body: InboundMonthlyResponse = buildMonthlyResponse({ today, cohorts, calls, sources, generatedAt: new Date().toISOString() });
     return NextResponse.json(body, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
