@@ -3,11 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { buildCsrWeekly } from "@/lib/inbound-sales-csr";
 import { callRows, coachingRow, kpiRows } from "@/lib/inbound-sales-csr.fixture";
+import { buildSpeedToAppt } from "@/lib/inbound-sales-speed-to-appt";
+import { speedToApptRows } from "@/lib/inbound-sales-speed-to-appt.fixture";
 import { buildDayByDay, buildSourceDistribution, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
 import { CoachingCard, LizCallsSection, niceStep, TrendWorkspace } from "./csr-views";
 import { InboundSalesView } from "./inbound-sales-view";
 import { SourceMix, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
 import InboundSalesPage from "./page";
+import { lineSegments, SpeedToApptTileBody, SpeedToApptTrend } from "./speed-to-appt-views";
 
 const today = "2026-12-11";
 const crmRows = [
@@ -20,6 +23,7 @@ const make = (coachingRows: unknown[]): InboundWeeklyResponse => ({
   crm: buildDayByDay(crmRows, today),
   sources: buildSourceDistribution([{ label: "Website", last_week: 4, this_week: 5 }]),
   csr: buildCsrWeekly({ kpiRows, callRows, coachingRows: coachingRows as Record<string, unknown>[], pooledSpeedMedianMin: 13.3 }),
+  speedToAppt: buildSpeedToAppt(speedToApptRows),
 });
 const ready: WeeklyState = { status: "ready", data: make([coachingRow]) };
 const readyEmpty: WeeklyState = { status: "ready", data: make([]) };
@@ -146,5 +150,37 @@ describe("page", () => {
     expect(out).toContain("Weekly performance");
     expect(out).toContain("Loading weekly data");
     expect(out).toContain("Loading Liz");
+  });
+});
+
+describe("speed to appointment", () => {
+  it("tile headline: last week team median 24 min, 43.8% within 24h of 16 leads, Liz 5 of 16, week-to-date from aged leads", () => {
+    const out = html(createElement(SpeedToApptTileBody, { state: ready }));
+    expect(out).toContain("24 min");
+    expect(out).toContain("43.8%");
+    expect(out).toContain("N=16 leads, 8 booked");
+    expect(out).toContain("1h 37.5% / 48h 43.8% · avg 8.5 h");
+    expect(out).toContain("Liz: median 24 min, 5 of 16 leads booked by Liz");
+    expect(out).toContain("Lead to appointment date: median 2.6 days (N=8)");
+    expect(out).toContain("n/a, no leads 24h old yet");
+    expect(out).toContain("N=0 leads 24h old");
+    expect(out).toContain("small sample");
+  });
+  it("trend: 8 weeks with N under each, current week labeled so far, and a 1h/24h/48h toggle", () => {
+    const out = html(createElement(SpeedToApptTrend, { data: buildSpeedToAppt(speedToApptRows) }));
+    expect(out).toContain("Oct 26");
+    expect(out).toContain("Dec 14 · so far");
+    expect(out).toContain("N=16 · 8 booked");
+    for (const k of ["1h", "24h", "48h"]) expect(out).toContain(">" + k + "</button>");
+    expect(out).toContain("No bookings = gap, not 0");
+  });
+  it("breaks the line at weeks with no bookings instead of drawing them at 0", () => {
+    expect(lineSegments([{ x: 1, y: 1 }, null, { x: 3, y: 3 }, { x: 4, y: 4 }])).toEqual([[{ x: 1, y: 1 }], [{ x: 3, y: 3 }, { x: 4, y: 4 }]]);
+  });
+  it("page shows the eighth tile and no phone numbers or emails", () => {
+    const out = view(ready);
+    expect(out).toContain("Speed to appointment");
+    expect(out).toContain("eight KPIs");
+    expect(out).not.toMatch(/\d{3}[-. )]+\d{3}[-. ]\d{4}/);
   });
 });
