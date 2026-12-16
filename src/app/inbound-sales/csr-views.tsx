@@ -51,15 +51,18 @@ export function SeriesStat({ def, csr, big = false }: { def: SeriesDef; csr: Csr
   );
 }
 
-/** Extra count lines under each tile (all aggregate counts). */
-export function tileNotes(id: string, w: CsrKpiWeek | null): string[] {
+/** Extra count lines under each tile (all aggregate counts). `liz` drops the all-staff comparison. */
+export function tileNotes(id: string, w: CsrKpiWeek | null, scope: "default" | "liz" = "default"): string[] {
   if (!w) return [];
   switch (id) {
-    case "booked":
+    case "booked": {
+      const lizBooked = "Liz booked " + w.bookingsInspections + " inspection" + (w.bookingsInspections === 1 ? "" : "s") + " · " + w.bookingsSalesAppts + " sales appointment" + (w.bookingsSalesAppts === 1 ? "" : "s");
+      if (scope === "liz") return [lizBooked, "Liz Zick only"];
       return [
-        "Liz booked " + w.bookingsInspections + " inspection" + (w.bookingsInspections === 1 ? "" : "s") + " · " + w.bookingsSalesAppts + " sales appointment" + (w.bookingsSalesAppts === 1 ? "" : "s"),
+        lizBooked,
         "All staff: " + w.bookingsAllCreators + " bookings (" + w.bookingsAllInspections + " inspections, " + w.bookingsAllSalesAppts + " sales) · " + pct(w.bookedRatePct) + " of leads",
       ];
+    }
     case "held":
       return [w.apptsHeld + " held of " + w.apptsDue + " appointments due"];
     case "close":
@@ -85,7 +88,7 @@ const TILE_NOTE: Record<string, string> = {
   speed: "Median minutes from first inbound call/text to first human response. Web-form, Hatch and ReferPro leads have no intake time yet (coverage note above).",
 };
 
-export function KpiTileBody({ id, state }: { id: string; state: WeeklyState }) {
+export function KpiTileBody({ id, state, scope = "default" }: { id: string; state: WeeklyState; scope?: "default" | "liz" }) {
   if (state.status !== "ready") return <><div className="mt-5"><span className="text-4xl font-light leading-none text-slate-500">…</span></div><p className="mt-4 text-[11px] text-slate-500">{state.status === "loading" ? "Loading weekly data" : "Could not load weekly data"}</p></>;
   const csr = state.data.csr;
   const keys = METRIC_SERIES[id] ?? [];
@@ -94,8 +97,8 @@ export function KpiTileBody({ id, state }: { id: string; state: WeeklyState }) {
       {keys.map((k, i) => <SeriesStat key={k} def={SERIES[k]} csr={csr} big={i === 0} />)}
       {csr.lastWeek || csr.thisWeek ? (
         <div className="mt-3 space-y-0.5 border-t border-white/10 pt-2 text-[11px] leading-5 text-slate-400">
-          {csr.lastWeek && tileNotes(id, csr.lastWeek).map((t, i) => <p key={"l" + i}><span className="text-slate-500">Last week · </span>{t}</p>)}
-          {csr.thisWeek && tileNotes(id, csr.thisWeek).map((t, i) => <p key={"t" + i}><span className="text-slate-500">This week · </span>{t}</p>)}
+          {csr.lastWeek && tileNotes(id, csr.lastWeek, scope).map((t, i) => <p key={"l" + i}><span className="text-slate-500">Last week · </span>{t}</p>)}
+          {csr.thisWeek && tileNotes(id, csr.thisWeek, scope).map((t, i) => <p key={"t" + i}><span className="text-slate-500">This week · </span>{t}</p>)}
         </div>
       ) : null}
       <p className="mt-2 text-[10px] leading-4 text-slate-500">{TILE_NOTE[id]}</p>

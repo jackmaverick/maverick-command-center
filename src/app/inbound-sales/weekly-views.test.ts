@@ -6,7 +6,7 @@ import { callRows, coachingRow, kpiRows } from "@/lib/inbound-sales-csr.fixture"
 import { buildSpeedToAppt } from "@/lib/inbound-sales-speed-to-appt";
 import { speedToApptRows } from "@/lib/inbound-sales-speed-to-appt.fixture";
 import { buildDayByDay, buildSourceDistribution, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
-import { CoachingCard, LizCallsSection, niceStep, TrendWorkspace } from "./csr-views";
+import { CoachingCard, KpiTileBody, LizCallsSection, niceStep, TrendWorkspace } from "./csr-views";
 import { InboundSalesView } from "./inbound-sales-view";
 import { LIZ_OUTBOUND_DAILY_COPY, NestedDayBarCard } from "./nested-day-bars";
 import { RefreshButton, SourceMix, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
@@ -68,7 +68,13 @@ describe("Liz's inbound page", () => {
     expect(out).toContain("26.7%"); // this week so far
     expect(out).toContain("Liz booked 9 inspections · 0 sales appointments");
     expect(out).toContain("Liz booked 6 inspections · 0 sales appointments");
-    expect(out).toContain("All staff: 11 bookings");
+    expect(out).toContain("Liz Zick only");
+    expect(out).not.toContain("All staff");
+  });
+  it("the shared booked tile still shows the all-staff comparison unless the Liz page overrides it", () => {
+    const shared = html(createElement(KpiTileBody, { id: "booked", state: ready }));
+    expect(shared).toContain("All staff: 11 bookings");
+    expect(shared).not.toContain("Liz Zick only");
   });
   it("includes the speed-to-lead coverage note", () => {
     expect(out).toContain("Coverage 66.7% of leads (12 of 18)");

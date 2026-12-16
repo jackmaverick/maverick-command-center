@@ -94,7 +94,7 @@ export function InboundSalesView({ state, onRefresh, refreshing = false, refresh
                     <span className="text-sm font-medium text-slate-200">{metric.title}</span>
                     <span className="flex items-center gap-2">{metric.id === "close" ? <span className="rounded-full border border-teal-200/30 bg-teal-200/10 px-2 py-0.5 text-[10px] text-teal-100">Target 40%</span> : null}<Icon className={"size-4 shrink-0 " + (active ? "text-teal-300" : "text-slate-500")} aria-hidden="true" /></span>
                   </div>
-                  {metric.id === "appt" ? <SpeedToApptTileBody state={state} /> : <KpiTileBody id={metric.id} state={state} />}
+                  {metric.id === "appt" ? <SpeedToApptTileBody state={state} /> : <KpiTileBody id={metric.id} state={state} scope={metric.id === "booked" ? "liz" : "default"} />}
                   <p className="mt-auto pt-3 text-[11px] text-slate-500">{metric.unit}</p>
                 </button>
               );
