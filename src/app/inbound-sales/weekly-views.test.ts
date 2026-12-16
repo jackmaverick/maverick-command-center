@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -10,7 +11,7 @@ import { CoachingCard, KpiTileBody, LizCallsSection, niceStep, TrendWorkspace } 
 import { InboundSalesView } from "./inbound-sales-view";
 import { LIZ_OUTBOUND_DAILY_COPY, NestedDayBarCard } from "./nested-day-bars";
 import { RefreshButton, SourceMix, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
-import InboundSalesPage from "./page";
+import InboundSalesPage, { INBOUND_SALES_POLL_PATHS } from "./page";
 import { lineSegments, SpeedToApptTileBody, SpeedToApptTrend } from "./speed-to-appt-views";
 
 const today = "2026-12-11";
@@ -152,6 +153,11 @@ describe("page", () => {
     expect(out).toContain("Liz this week");
     expect(out).toContain("Loading weekly data");
     expect(out).toContain("Loading Liz");
+  });
+  it("loads weekly and Liz daily only, so Refresh and the 15-minute poll skip monthly", () => {
+    expect(Object.values(INBOUND_SALES_POLL_PATHS)).toEqual(["/api/inbound-sales/weekly", "/api/inbound-sales/liz-daily"]);
+    const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
+    expect(source).not.toMatch(/inbound-sales\/monthly/);
   });
 });
 

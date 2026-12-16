@@ -1,10 +1,15 @@
 "use client";
 
-import type { InboundMonthlyResponse } from "@/lib/inbound-sales-monthly";
 import type { InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
 import { InboundSalesView, type OutboundDailyState } from "./inbound-sales-view";
 import { usePolledJson } from "./use-polled-json";
 import type { WeeklyState } from "./weekly-views";
+
+/** Paths this page loads, refreshes, and polls. Monthly stays on /liz and /monthly-pace. */
+export const INBOUND_SALES_POLL_PATHS = {
+  weekly: "/api/inbound-sales/weekly",
+  lizDaily: "/api/inbound-sales/liz-daily",
+} as const;
 
 type DailyBody = {
   available?: boolean;
@@ -14,9 +19,8 @@ type DailyBody = {
 };
 
 export default function InboundSalesPage() {
-  const weekly = usePolledJson<InboundWeeklyResponse>("/api/inbound-sales/weekly");
-  const monthly = usePolledJson<InboundMonthlyResponse>("/api/inbound-sales/monthly");
-  const daily = usePolledJson<DailyBody>("/api/inbound-sales/liz-daily");
+  const weekly = usePolledJson<InboundWeeklyResponse>(INBOUND_SALES_POLL_PATHS.weekly);
+  const daily = usePolledJson<DailyBody>(INBOUND_SALES_POLL_PATHS.lizDaily);
   const state: WeeklyState = weekly.status === "ready" && weekly.data
     ? { status: "ready", data: weekly.data }
     : weekly.status === "error" ? { status: "error" } : { status: "loading" };
@@ -29,11 +33,10 @@ export default function InboundSalesPage() {
     <InboundSalesView
       state={state}
       outboundDaily={outboundDaily}
-      refreshing={weekly.refreshing || monthly.refreshing || daily.refreshing}
-      refreshError={weekly.refreshError || monthly.refreshError || daily.refreshError}
+      refreshing={weekly.refreshing || daily.refreshing}
+      refreshError={weekly.refreshError || daily.refreshError}
       onRefresh={() => {
         void weekly.reload(true);
-        void monthly.reload(true);
         void daily.reload(true);
       }}
     />
