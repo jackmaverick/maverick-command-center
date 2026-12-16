@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { ArrowDownToLine, ArrowRight, CalendarClock, CalendarDays, Check, ChevronDown, ShieldCheck, Target, TrendingUp, Users, Zap } from "lucide-react";
 import { CoachingCard, KpiTileBody, LizCallsSection, TrendWorkspace } from "./csr-views";
+import { LIZ_OUTBOUND_DAILY_COPY, NestedDayBarCard } from "./nested-day-bars";
 import { SpeedToApptTileBody, SpeedToApptWorkspace } from "./speed-to-appt-views";
-import { SourceMix, WeeklyCrmChart, shortDate, weekRange, type WeeklyState } from "./weekly-views";
+import { RefreshButton, SourceMix, UpdatedLine, WeeklyCrmChart, shortDate, weekRange, type WeeklyState } from "./weekly-views";
 
 const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -19,7 +20,16 @@ const metrics = [
   { id: "appt", title: "Speed to appointment", unit: "median time from lead to booked appointment", icon: CalendarClock, caption: "Time from a new lead to its first booked appointment, all staff and Liz", definition: "Clock hours from the lead (JobNimbus job) being created to the first approved appointment task being created on that job; credit goes to the task creator. The headline is the median for the last complete week across all staff; % booked within 1h / 24h / 48h is out of all clean leads created that week, booked or not. Liz's line counts only leads whose first appointment task she created, out of the same leads. This week so far uses only leads at least 24 hours old, with N shown. A booking logged before the job record counts as 0 hours. Clock hours, not business hours: leads that arrive outside Mon-Fri 8-5 CT book much slower. Source: metrics.v_csr_speed_to_appt_weekly." },
 ] as const;
 
-/** Day-by-day creations and lead sources, both on the same clean basis as the leads KPI. */
+/** Rendered on this page. The other metric ids stay in `metrics` so a card can come back by adding its id here. */
+const LIZ_METRIC_IDS = new Set(["booked", "speed"]);
+
+export type OutboundDailyState = {
+  series: { day: string; outbound: number; outbound_conversations: number }[] | null;
+  today: string | null;
+  stale?: boolean;
+};
+
+/** Day-by-day creations and lead sources, both on the same clean basis as the leads KPI. Not rendered; company-wide. */
 function LeadIntake({ state }: { state: WeeklyState }) {
   return (
     <section aria-labelledby="intake-heading" className="overflow-hidden rounded-2xl border border-teal-300/25 bg-gradient-to-br from-[#142b34] via-[#111e2b] to-[#111a26]">
@@ -38,9 +48,14 @@ function LeadIntake({ state }: { state: WeeklyState }) {
   );
 }
 
-export function InboundSalesView({ state }: { state: WeeklyState }) {
-  const [selectedMetric, setSelectedMetric] = useState<string>("leads");
-  const selected = metrics.find((metric) => metric.id === selectedMetric)!;
+export function InboundSalesView({ state, onRefresh, refreshing = false, refreshError = null, outboundDaily }: { state: WeeklyState; onRefresh?: () => void; refreshing?: boolean; refreshError?: string | null; outboundDaily?: OutboundDailyState }) {
+  const visibleMetrics = metrics.filter((metric) => LIZ_METRIC_IDS.has(metric.id));
+  const [selectedMetric, setSelectedMetric] = useState<string>("booked");
+  const selected = visibleMetrics.find((metric) => metric.id === selectedMetric) ?? visibleMetrics[0];
+  // Kept in the module so the company-wide and mixed cards can be rendered again without rewriting them.
+  void LeadIntake;
+  void SpeedToApptTileBody;
+  void SpeedToApptWorkspace;
   const ready = state.status === "ready" ? state.data : null;
   const lastWeekLabel = ready?.csr.lastWeek ? weekRange(ready.csr.lastWeek.weekStart) : "last complete week";
   const thisWeekLabel = ready?.csr.thisWeek ? weekRange(ready.csr.thisWeek.weekStart) : "";
@@ -55,17 +70,22 @@ export function InboundSalesView({ state }: { state: WeeklyState }) {
             <span className="text-slate-600">/</span>
             <span className="rounded border border-teal-300/20 bg-teal-300/5 px-2 py-1 text-teal-200">Weekly view · live from the metrics views</span>
           </div>
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Inbound Sales Scorecard</h1>
-          <p className="mt-3 max-w-3xl text-sm leading-relaxed text-slate-400">{ready ? "Last complete week " + lastWeekLabel + " vs the weekly average (trailing " + ready.csr.avg.weeksInAverage + " complete weeks" + (ready.csr.avg.averageStart && ready.csr.avg.averageEnd ? ", " + shortDate(ready.csr.avg.averageStart) + "–" + shortDate(ready.csr.avg.averageEnd) : "") + "), plus this week so far (" + thisWeekLabel + "). Today is " + MONTHS_LONG[m - 1] + " " + d + ", " + y + "." : "Last complete week vs the weekly average (trailing 13 complete weeks), plus this week so far."} Weeks run Monday–Sunday, Central time, and reset Monday at 12:00 am. Numbers refresh at most every 5 minutes.</p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Liz: Inbound Sales</h1>
+            {onRefresh ? <RefreshButton onClick={onRefresh} refreshing={refreshing} /> : null}
+          </div>
+          <p className="mt-3 max-w-3xl text-sm leading-relaxed text-slate-400">{ready ? "Her bookings, speed to lead, calls, and coaching. Last complete week " + lastWeekLabel + " vs her average" + (ready.csr.avg.lizAverageStart ? " since " + shortDate(ready.csr.avg.lizAverageStart) : "") + ", plus this week so far (" + thisWeekLabel + "). Today is " + MONTHS_LONG[m - 1] + " " + d + ", " + y + "." : "Her bookings, speed to lead, calls, and coaching."} Weeks run Monday–Sunday, Central time, and reset Monday at 12:00 am.</p>
+          {ready ? <UpdatedLine at={ready.fetched_at ?? ready.generatedAt} stale={ready.stale} /> : null}
+          {refreshError ? <p role="status" className="mt-2 text-xs text-amber-200">{refreshError}</p> : null}
         </header>
 
         <section aria-labelledby="scorecard-heading">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 id="scorecard-heading" className="text-sm font-semibold">Weekly performance <span className="ml-2 font-normal text-slate-500">/ eight KPIs · last week vs weekly average</span></h2>
+            <h2 id="scorecard-heading" className="text-sm font-semibold">Liz this week <span className="ml-2 font-normal text-slate-500">/ bookings and speed to lead</span></h2>
             <span className="text-xs text-slate-400">Select a metric to explore its trend</span>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {metrics.map((metric) => {
+            {visibleMetrics.map((metric) => {
               const Icon = metric.icon;
               const active = selectedMetric === metric.id;
               return (
@@ -94,16 +114,16 @@ export function InboundSalesView({ state }: { state: WeeklyState }) {
 
         <LizCallsSection state={state} />
 
-        <CoachingCard state={state} />
+        {outboundDaily?.series && outboundDaily.today ? <NestedDayBarCard copy={LIZ_OUTBOUND_DAILY_COPY} rows={outboundDaily.series.map((row) => ({ day: row.day, outer: row.outbound, inner: row.outbound_conversations }))} today={outboundDaily.today} stale={outboundDaily.stale} /> : null}
 
-        <LeadIntake state={state} />
+        <CoachingCard state={state} />
 
         <section aria-labelledby="definitions-heading" className="rounded-2xl border border-white/10 bg-[#111a26]">
           <div className="flex flex-col justify-between gap-3 border-b border-white/10 p-5 sm:flex-row sm:items-center sm:p-6">
             <div><h2 id="definitions-heading" className="text-base font-semibold">How each number is built</h2><p className="mt-1.5 text-xs text-slate-400">From the metrics views maintained by Metrics Chief · expand any metric for its calculation.</p></div>
           </div>
           <div className="grid px-5 sm:px-6 lg:grid-cols-2 lg:gap-x-8">
-            {metrics.map((metric) => <details key={metric.id} className="group border-b border-white/[0.06] py-4"><summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm text-slate-300 marker:hidden"><span>{metric.title}</span><ChevronDown className="size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" /></summary><div className="pb-1 pt-3 text-xs leading-6 text-slate-400"><p>{metric.definition}</p></div></details>)}
+            {visibleMetrics.map((metric) => <details key={metric.id} className="group border-b border-white/[0.06] py-4"><summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm text-slate-300 marker:hidden"><span>{metric.title}</span><ChevronDown className="size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" /></summary><div className="pb-1 pt-3 text-xs leading-6 text-slate-400"><p>{metric.definition}</p></div></details>)}
           </div>
           <div className="m-5 rounded-xl border border-white/10 bg-[#0d1520] p-4 sm:m-6"><p className="text-xs font-medium text-slate-300">Periods and averages</p><p className="mt-2 text-xs leading-6 text-slate-400">Weekly only: the last completed Monday–Sunday in America/Chicago is the headline, this week so far is shown as in progress, and the weekly average is the trailing 13 complete weeks. Rates are recalculated from counts, never averaged across weeks. Liz&apos;s bookings, booked rate and calls average only the complete weeks since she started (Nov 30), so those averages grow toward 13 weeks. Rates with an empty denominator show —, never 0%.</p></div>
         </section>

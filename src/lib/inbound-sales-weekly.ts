@@ -139,6 +139,10 @@ export const LIZ_START_WEEK = "2026-11-30";
 
 export type InboundWeeklyResponse = {
   generatedAt: string;
+  /** When this payload was successfully fetched. Present on API responses. */
+  fetched_at?: string;
+  /** True when the response is a previously fetched payload served after a failed or stale refresh. */
+  stale?: boolean;
   timeZone: string;
   /** Day-by-day clean lead creations (this week vs last week vs weekday average), from metrics.v_csr_clean_leads. */
   crm: DayByDay;

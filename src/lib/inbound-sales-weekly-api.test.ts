@@ -19,9 +19,9 @@ vi.mock("@/lib/db", () => ({
 
 import { getWeeklyCached, loadWeekly, weeklyCache, WEEKLY_CACHE_TTL_MS } from "./inbound-sales-weekly-api";
 
-beforeEach(() => {
+beforeEach(async () => {
   calls.length = 0;
-  weeklyCache.clear();
+  await weeklyCache.clear();
 });
 
 describe("loadWeekly", () => {
@@ -64,7 +64,7 @@ describe("getWeeklyCached", () => {
     const second = await getWeeklyCached("2026-12-11");
     expect(first.cached).toBe(false);
     expect(second.cached).toBe(true);
-    expect(second.value).toBe(first.value);
+    expect(second.value).toEqual(first.value);
     expect(calls.length).toBe(queriesAfterFirst);
   });
   it("does not serve one day's numbers on the next day (Monday reset)", async () => {

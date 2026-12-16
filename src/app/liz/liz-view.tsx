@@ -2,8 +2,12 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { useMonthlyData, type MonthlyState } from "@/app/monthly-pace/monthly-views";
-import { n1, useWeeklyData, type WeeklyState } from "@/app/inbound-sales/weekly-views";
+import type { MonthlyState } from "@/app/monthly-pace/monthly-views";
+import { LIZ_OUTBOUND_DAILY_COPY, NestedDayBarCard } from "@/app/inbound-sales/nested-day-bars";
+import { usePolledJson } from "@/app/inbound-sales/use-polled-json";
+import { n1, RefreshButton, UpdatedLine, weekdayDateLabel, type WeeklyState } from "@/app/inbound-sales/weekly-views";
+import type { InboundMonthlyResponse } from "@/lib/inbound-sales-monthly";
+import type { InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
 import { fmtMinutes } from "@/app/inbound-sales/csr-views";
 import {
   buildLizScorecard, shortDay, shortHours,
@@ -145,6 +149,61 @@ function NoteList({ title, items, tone }: { title: string; items: string[]; tone
   );
 }
 
+export type LizByDayRow = {
+  day: string;
+  calls: number;
+  outbound: number;
+  outbound_conversations: number;
+  inbound_answered: number;
+  unique_customers: number;
+};
+
+export type LizByDayState = {
+  rows: LizByDayRow[] | null;
+  series?: { day: string; outbound: number; outbound_conversations: number }[] | null;
+  today?: string | null;
+  stale?: boolean;
+};
+
+function LizByDaySection({ state }: { state?: LizByDayState }) {
+  if (!state || state.rows === null) return null;
+  const rows = state.rows;
+  return (
+    <section aria-labelledby="liz-by-day-heading" className="rounded-2xl border border-white/10 bg-[#111a26] p-4 sm:p-5">
+      <h2 id="liz-by-day-heading" className="text-sm font-semibold">Liz by day, Mon–today{state.stale ? " (cached)" : ""}</h2>
+      {rows.length === 0 ? <p className="mt-3 text-[11px] text-slate-500">No calls recorded Monday through today.</p> : (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[36rem] text-left text-xs">
+            <thead>
+              <tr className="text-[10px] uppercase tracking-wider text-slate-500">
+                <th className="py-2 pr-3 font-medium">Day</th>
+                <th className="py-2 pr-3 text-right font-medium">Calls</th>
+                <th className="py-2 pr-3 text-right font-medium">Outbound</th>
+                <th className="py-2 pr-3 text-right font-medium">Outbound conversations</th>
+                <th className="py-2 pr-3 text-right font-medium">Inbound answered</th>
+                <th className="py-2 text-right font-medium">Unique customers</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.day} className="border-t border-white/10 tabular-nums text-slate-200">
+                  <td className="py-2 pr-3 text-slate-300">{weekdayDateLabel(row.day)}</td>
+                  <td className="py-2 pr-3 text-right">{row.calls}</td>
+                  <td className="py-2 pr-3 text-right">{row.outbound}</td>
+                  <td className="py-2 pr-3 text-right">{row.outbound_conversations}</td>
+                  <td className="py-2 pr-3 text-right">{row.inbound_answered}</td>
+                  <td className="py-2 text-right">{row.unique_customers}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-[11px] leading-5 text-slate-500">Unique customers are counted for that day. A weekly unique total comes from metrics.v_csr_calls_weekly and is not the sum of these days.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function MonthlySection({ monthly, model }: { monthly: MonthlyState; model: LizScorecardModel }) {
   return (
     <section aria-labelledby="pace-heading" className="rounded-2xl border border-white/10 bg-[#111a26] p-4 sm:p-5">
@@ -152,6 +211,7 @@ function MonthlySection({ monthly, model }: { monthly: MonthlyState; model: LizS
         <h2 id="pace-heading" className="text-sm font-semibold text-white">Monthly pace</h2>
         <Pill>Liz · calls</Pill>
       </div>
+      {monthly.status === "ready" ? <UpdatedLine at={monthly.data.fetched_at ?? monthly.data.generatedAt} stale={monthly.data.stale} className="mt-2 text-[11px] text-slate-500" /> : null}
       {monthly.status === "loading" && <p className="mt-4 text-xs text-slate-500" role="status">Loading monthly pace…</p>}
       {monthly.status === "error" && <p className="mt-4 text-xs text-slate-500">Could not load monthly pace. Refresh to retry.</p>}
       {monthly.status === "ready" && model.monthly && <MonthlyBody pace={model.monthly} />}
@@ -186,7 +246,7 @@ function column(trio: NumTrio, which: "thisWeek" | "lastWeek" | "average"): numb
   return trio[which];
 }
 
-export function LizScorecardView({ weekly, monthly }: { weekly: WeeklyState; monthly: MonthlyState }) {
+export function LizScorecardView({ weekly, monthly, lizByDay, onRefresh, refreshing = false, refreshError = null }: { weekly: WeeklyState; monthly: MonthlyState; lizByDay?: LizByDayState; onRefresh?: () => void; refreshing?: boolean; refreshError?: string | null }) {
   if (weekly.status === "loading") return <Status text="Loading Liz's scorecard…" />;
   if (weekly.status === "error") return <Status text="Could not load Liz's scorecard. Refresh to retry." />;
   const model = buildLizScorecard(weekly.data, monthly.status === "ready" ? monthly.data : null);
@@ -200,9 +260,14 @@ export function LizScorecardView({ weekly, monthly }: { weekly: WeeklyState; mon
           <div className="min-w-0">
             <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-teal-300">Inside sales · CSR</p>
             <h1 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">Liz&apos;s Sales Scorecard</h1>
+            <UpdatedLine at={weekly.data.fetched_at ?? weekly.data.generatedAt} stale={weekly.data.stale} className="mt-2 text-[11px] text-slate-500" />
           </div>
         </div>
-        <p className="max-w-xs text-[11px] leading-5 text-slate-500">Monday–Sunday, Central time. Her average is {model.herAverage.label}. The company view is on <Link href="/inbound-sales" className="text-teal-200 underline-offset-2 hover:underline">Weekly / Daily</Link>.</p>
+        <div className="flex flex-col items-end gap-2">
+          {onRefresh ? <RefreshButton onClick={onRefresh} refreshing={refreshing} /> : null}
+          <p className="max-w-xs text-right text-[11px] leading-5 text-slate-500">Monday–Sunday, Central time. Her average is {model.herAverage.label}. Her week is also on <Link href="/inbound-sales" className="text-teal-200 underline-offset-2 hover:underline">Liz: Inbound Sales</Link>.</p>
+          {refreshError ? <p role="status" className="max-w-xs text-right text-[11px] text-amber-200">{refreshError}</p> : null}
+        </div>
       </header>
 
       <section aria-label="This week so far, last week, and her average">
@@ -233,6 +298,10 @@ export function LizScorecardView({ weekly, monthly }: { weekly: WeeklyState; mon
         {model.calls.lines.map((line) => <CallRow key={line.key} label={line.label} thisWeek={line.thisWeek} lastWeek={line.lastWeek} average={line.average} strong={line.key === "totalCalls"} />)}
         <p className="mt-3 text-[11px] leading-5 text-slate-500">Connected means Quo recorded an answer and the call was not voicemail-like. A transcript proxy is used only when Quo left both answered time and handled-by blank. A conversation means the customer said 15 or more words, or took 2 or more turns, after Liz spoke. Total is outbound made plus inbound answered. Team, vendor, and internal-line calls stay out{model.calls.excludedThis !== null && model.calls.excludedLast !== null ? ": " + model.calls.excludedThis + " this week, " + model.calls.excludedLast + " last week" : ""}.</p>
       </section>
+
+      <LizByDaySection state={lizByDay} />
+
+      {lizByDay?.series && lizByDay.today ? <NestedDayBarCard copy={LIZ_OUTBOUND_DAILY_COPY} rows={lizByDay.series.map((row) => ({ day: row.day, outer: row.outbound, inner: row.outbound_conversations }))} today={lizByDay.today} stale={lizByDay.stale} /> : null}
 
       <section aria-labelledby="outcomes-heading">
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -311,8 +380,42 @@ export function LizScorecardView({ weekly, monthly }: { weekly: WeeklyState; mon
   );
 }
 
+type DailyBody = {
+  available?: boolean;
+  rows?: LizByDayRow[] | null;
+  series?: { day: string; outbound: number; outbound_conversations: number }[] | null;
+  today?: string | null;
+  stale?: boolean;
+};
+
 export function LizScorecardPage() {
-  const weekly = useWeeklyData();
-  const monthly = useMonthlyData();
-  return <LizScorecardView weekly={weekly} monthly={monthly} />;
+  const weeklyFeed = usePolledJson<InboundWeeklyResponse>("/api/inbound-sales/weekly");
+  const monthlyFeed = usePolledJson<InboundMonthlyResponse>("/api/inbound-sales/monthly");
+  const dailyFeed = usePolledJson<DailyBody>("/api/inbound-sales/liz-daily");
+  const weekly: WeeklyState = weeklyFeed.status === "ready" && weeklyFeed.data
+    ? { status: "ready", data: weeklyFeed.data }
+    : weeklyFeed.status === "error" ? { status: "error" } : { status: "loading" };
+  const monthly: MonthlyState = monthlyFeed.status === "ready" && monthlyFeed.data
+    ? { status: "ready", data: monthlyFeed.data }
+    : monthlyFeed.status === "error" ? { status: "error" } : { status: "loading" };
+  const lizByDay: LizByDayState | undefined = dailyFeed.status === "loading" ? undefined : {
+    rows: dailyFeed.data?.available && Array.isArray(dailyFeed.data.rows) ? dailyFeed.data.rows : null,
+    series: dailyFeed.data?.available && Array.isArray(dailyFeed.data.series) ? dailyFeed.data.series : null,
+    today: dailyFeed.data?.today ?? null,
+    stale: dailyFeed.data?.stale,
+  };
+  return (
+    <LizScorecardView
+      weekly={weekly}
+      monthly={monthly}
+      lizByDay={lizByDay}
+      refreshing={weeklyFeed.refreshing || monthlyFeed.refreshing || dailyFeed.refreshing}
+      refreshError={weeklyFeed.refreshError || monthlyFeed.refreshError || dailyFeed.refreshError}
+      onRefresh={() => {
+        void weeklyFeed.reload(true);
+        void monthlyFeed.reload(true);
+        void dailyFeed.reload(true);
+      }}
+    />
+  );
 }

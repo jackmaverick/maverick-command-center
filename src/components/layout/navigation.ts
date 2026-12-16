@@ -32,7 +32,7 @@ export const navigationGroups: NavigationGroup[] = [
     label: "Sales Funnel",
     icon: GitBranch,
     tabs: [
-      { href: "/inbound-sales", label: "Weekly / Daily" },
+      { href: "/inbound-sales", label: "Liz: Inbound Sales" },
       { href: "/liz", label: "Liz's Scorecard" },
       { href: "/monthly-pace", label: "Monthly Pace" },
       { href: "/metrics", label: "Metrics" },

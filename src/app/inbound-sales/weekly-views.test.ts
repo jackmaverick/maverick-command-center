@@ -8,7 +8,8 @@ import { speedToApptRows } from "@/lib/inbound-sales-speed-to-appt.fixture";
 import { buildDayByDay, buildSourceDistribution, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
 import { CoachingCard, LizCallsSection, niceStep, TrendWorkspace } from "./csr-views";
 import { InboundSalesView } from "./inbound-sales-view";
-import { SourceMix, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
+import { LIZ_OUTBOUND_DAILY_COPY, NestedDayBarCard } from "./nested-day-bars";
+import { RefreshButton, SourceMix, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
 import InboundSalesPage from "./page";
 import { lineSegments, SpeedToApptTileBody, SpeedToApptTrend } from "./speed-to-appt-views";
 
@@ -52,20 +53,15 @@ describe("day-by-day and sources (kept)", () => {
   });
 });
 
-describe("seven KPI tiles (canonical views)", () => {
+describe("Liz's inbound page", () => {
   const out = view(ready);
-  it("shows all seven KPIs with last week, weekly average and this week so far", () => {
-    for (const t of ["Total inbound leads", "Booked", "Appointment held rate", "Close ratio", "Avg signed sale ticket", "Canceled sold job rate", "Speed to lead"]) expect(out).toContain(t);
-    expect(out).toContain("Target 40%");
-    expect(out).toContain("78.6%"); // held rate last week
-    expect(out).toContain("22.2%"); // close ratio last week
-    expect(out).toContain("$9,847"); // ticket last week
-    expect(out).toContain("$4,870"); // ticket this week so far
-    expect(out).toContain("59 min"); // speed to lead last week
-    expect(out).toContain("13.3 min"); // pooled 13-week median
-    expect(out).toContain("0 of 6 sold jobs canceled");
-    expect(out).toContain("11 held of 14 appointments due");
-    expect(out).toContain("2 sold of 9 first-held jobs");
+  it("keeps her bookings and speed to lead and drops the company-wide tiles", () => {
+    expect(out).toContain("Liz: Inbound Sales");
+    expect(out).toContain("Booked");
+    expect(out).toContain("Speed to lead");
+    expect(out).toContain("59 min");
+    expect(out).toContain("13.3 min");
+    for (const gone of ["Total inbound leads", "Appointment held rate", "Close ratio", "Avg signed sale ticket", "Canceled sold job rate", "Speed to appointment", "Weekly CRM creations, day by day", "Lead sources", "Target 40%"]) expect(out).not.toContain(gone);
   });
   it("Booked shows BOTH the count and the rate, with the inspections vs sales appointments split", () => {
     expect(out).toContain("55.6%"); // Liz booked rate last week
@@ -132,22 +128,22 @@ describe("weekly coaching card", () => {
 });
 
 describe("page", () => {
-  it("order: KPIs, trend, Liz's calls, coaching, lead intake; removed sections stay gone", () => {
+  it("order: her KPIs, trend, calls, then coaching; company-wide intake stays off the page", () => {
     const out = view(ready);
     const at = (s: string) => out.indexOf(s);
-    expect(at("Weekly performance")).toBeGreaterThan(-1);
-    expect(at("Weekly performance")).toBeLessThan(at("Weekly trend"));
+    expect(at("Liz this week")).toBeGreaterThan(-1);
+    expect(at("Liz this week")).toBeLessThan(at("Weekly trend"));
     expect(at("Weekly trend")).toBeLessThan(at("Customer-facing calls this week vs last week"));
     expect(at("Customer-facing calls this week vs last week")).toBeLessThan(at("weekly coaching card"));
-    expect(at("weekly coaching card")).toBeLessThan(at("Weekly CRM creations, day by day"));
-    expect(at("Weekly CRM creations, day by day")).toBeLessThan(at("Lead sources"));
+    expect(out).not.toContain("Weekly CRM creations, day by day");
+    expect(out).not.toContain("Lead sources");
     expect(out).not.toMatch(/Year to date|YTD|Channel coverage|scaffold|Awaiting verified data/i);
     expect(out).not.toMatch(/Reporting schedule and readiness|Monday 7am Central refresh|Live read-only data|Meeting preparation|Before this becomes a scorecard|Agree on the rules/);
     expect(out).not.toMatch(/Observed CRM records|Historical evidence|Not official inbound KPIs|Proxy:|no verified weekly series|Why it can.t be official/);
   });
   it("the default export renders the loading state while data loads", () => {
     const out = html(createElement(InboundSalesPage));
-    expect(out).toContain("Weekly performance");
+    expect(out).toContain("Liz this week");
     expect(out).toContain("Loading weekly data");
     expect(out).toContain("Loading Liz");
   });
@@ -177,10 +173,54 @@ describe("speed to appointment", () => {
   it("breaks the line at weeks with no bookings instead of drawing them at 0", () => {
     expect(lineSegments([{ x: 1, y: 1 }, null, { x: 3, y: 3 }, { x: 4, y: 4 }])).toEqual([[{ x: 1, y: 1 }], [{ x: 3, y: 3 }, { x: 4, y: 4 }]]);
   });
-  it("page shows the eighth tile and no phone numbers or emails", () => {
+  it("page keeps the speed tile and leaves speed to appointment off, with no phone numbers or emails", () => {
     const out = view(ready);
-    expect(out).toContain("Speed to appointment");
-    expect(out).toContain("eight KPIs");
+    expect(out).not.toContain("Speed to appointment");
+    expect(out).toContain("Liz: Inbound Sales");
+    expect(out).not.toContain("eight KPIs");
     expect(out).not.toMatch(/\d{3}[-. )]+\d{3}[-. ]\d{4}/);
+  });
+  it("shows when the payload was fetched, in Central time, and marks a stale copy", () => {
+    expect(view(ready)).toContain("Updated 2:00 PM CT");
+    expect(view(ready)).not.toContain("(cached)");
+    const stale = make([coachingRow]);
+    stale.fetched_at = "2026-12-14T16:23:00.000Z";
+    stale.stale = true;
+    expect(view({ status: "ready", data: stale })).toContain("Updated 10:23 AM CT (cached)");
+  });
+  it("draws Liz outbound calls for Mon 12/14 and Tue 12/15 and spins the refresh button", () => {
+    const chart = html(createElement(NestedDayBarCard, {
+      copy: LIZ_OUTBOUND_DAILY_COPY,
+      today: "2026-12-16",
+      rows: [
+        { day: "2026-12-14", outer: 20, inner: 2 },
+        { day: "2026-12-15", outer: 32, inner: 13 },
+      ],
+    }));
+    expect(chart).toContain("Liz outbound calls, daily");
+    expect(chart).toContain("20 / 2");
+    expect(chart).toContain("32 / 13");
+    expect(chart).toContain("28.8%");
+    expect(chart).toContain("stroke-dasharray=\"4 3\"");
+    const page = html(createElement(InboundSalesView, {
+      state: ready,
+      refreshing: true,
+      refreshError: "Couldn't refresh. Showing the last saved copy.",
+      onRefresh: () => undefined,
+      outboundDaily: {
+        today: "2026-12-16",
+        stale: true,
+        series: [
+          { day: "2026-12-14", outbound: 20, outbound_conversations: 2 },
+          { day: "2026-12-15", outbound: 32, outbound_conversations: 13 },
+        ],
+      },
+    }));
+    expect(page).toContain("Liz outbound calls, daily (cached)");
+    expect(page).toContain("20 / 2");
+    expect(page).toContain("Showing the last saved copy.");
+    const button = html(createElement(RefreshButton, { refreshing: true, onClick: () => undefined }));
+    expect(button).toContain("disabled");
+    expect(button).toContain("animate-spin");
   });
 });

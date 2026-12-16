@@ -215,6 +215,10 @@ export type DailyCallRow = { day: string; outbound: number; outbound_conversatio
 
 export type InboundMonthlyResponse = {
   generatedAt: string;
+  /** When this payload was successfully fetched. Present on API responses. */
+  fetched_at?: string;
+  /** True when the response is a previously fetched payload served after a failed or stale refresh. */
+  stale?: boolean;
   timeZone: string;
   windows: MonthWindows;
   lizStartDay: string;
