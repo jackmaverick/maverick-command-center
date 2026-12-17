@@ -9,6 +9,7 @@ import weeklySample from "@/lib/fixtures/inbound-weekly-sample.json";
 import monthlySample from "@/lib/fixtures/inbound-monthly-sample.json";
 import type { MonthlyState } from "@/app/monthly-pace/monthly-views";
 import type { WeeklyState } from "@/app/inbound-sales/weekly-views";
+import { LIZ_BY_DAY_FIXTURE } from "@/lib/liz-daily";
 import { LizScorecardView } from "./liz-view";
 
 function weekly(): InboundWeeklyResponse {
@@ -17,8 +18,8 @@ function weekly(): InboundWeeklyResponse {
 const monthly = monthlySample as unknown as InboundMonthlyResponse;
 const readyWeekly: WeeklyState = { status: "ready", data: weekly() };
 const readyMonthly: MonthlyState = { status: "ready", data: monthly };
-const html = (weeklyState: WeeklyState, monthlyState: MonthlyState = readyMonthly) =>
-  renderToStaticMarkup(createElement(LizScorecardView, { weekly: weeklyState, monthly: monthlyState }));
+const html = (weeklyState: WeeklyState, monthlyState: MonthlyState = readyMonthly, lizByDay?: { rows: typeof LIZ_BY_DAY_FIXTURE | null; stale?: boolean }) =>
+  renderToStaticMarkup(createElement(LizScorecardView, { weekly: weeklyState, monthly: monthlyState, lizByDay }));
 
 describe("Liz's scorecard page", () => {
   const out = html(readyWeekly);
@@ -36,6 +37,31 @@ describe("Liz's scorecard page", () => {
     expect(out).toContain("44.1%");
     expect(out).toContain("5 of 16");
     expect(out).toContain("15 of 34");
+  });
+
+  it("hides Liz by day until rows are passed, then shows Monday and Tuesday", () => {
+    expect(out).not.toContain("Liz by day");
+    const table = html(readyWeekly, readyMonthly, { rows: LIZ_BY_DAY_FIXTURE });
+    expect(table).toContain("Liz by day, Mon–today");
+    expect(table).toContain("Mon Dec 14");
+    expect(table).toContain(">28</td><td class=\"py-2 pr-3 text-right\">20</td><td class=\"py-2 pr-3 text-right\">2</td><td class=\"py-2 pr-3 text-right\">8</td><td class=\"py-2 text-right\">23");
+    expect(table).toContain("Tue Dec 15");
+    expect(table).toContain(">39</td><td class=\"py-2 pr-3 text-right\">32</td><td class=\"py-2 pr-3 text-right\">13</td><td class=\"py-2 pr-3 text-right\">7</td><td class=\"py-2 text-right\">35");
+    const hidden = html(readyWeekly, readyMonthly, { rows: null });
+    expect(hidden).not.toContain("Liz by day");
+    const cached = html(readyWeekly, readyMonthly, { rows: [], stale: true });
+    expect(cached).toContain("Liz by day, Mon–today (cached)");
+    expect(cached).toContain("No calls recorded Monday through today.");
+  });
+
+  it("shows the weekly and monthly fetch times", () => {
+    expect(out).toContain("Updated 9:56 PM CT");
+    expect(out).toContain("Updated 9:57 PM CT");
+    expect(out).not.toContain("(cached)");
+    const staleWeekly = weekly();
+    staleWeekly.fetched_at = "2026-12-14T16:23:00.000Z";
+    staleWeekly.stale = true;
+    expect(html({ status: "ready", data: staleWeekly })).toContain("Updated 10:23 AM CT (cached)");
   });
 
   it("renders her calls, the connected proxy, and the calls left out", () => {

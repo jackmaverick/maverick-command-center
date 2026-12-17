@@ -16,13 +16,19 @@ describe("command center proxy", () => {
     const api = await proxy(request("/api/campaigns"));
     expect(api.status).toBe(401);
     expect(await api.json()).toEqual({ error: "Unauthorized" });
+    expect((await proxy(request("/api/inbound-sales/weekly?fresh=1"))).status).toBe(401);
+    expect((await proxy(request("/api/inbound-sales/monthly?fresh=1"))).status).toBe(401);
+    expect((await proxy(request("/api/inbound-sales/liz-daily?fresh=1"))).status).toBe(401);
   });
 
   it("fails closed, while configured bearer exemptions remain available", async () => {
     process.env.CRON_SECRET = "fake-cron-secret";
     expect((await proxy(request("/api/campaigns"))).status).toBe(503);
+    expect((await proxy(request("/api/inbound-sales/weekly?fresh=1"))).status).toBe(503);
     expect((await proxy(request("/api/qbo/cron", { headers: { authorization: "Bearer fake-cron-secret" } }))).status).toBe(200);
     expect((await proxy(request("/api/qbo/cron", { headers: { authorization: "Bearer wrong" } }))).status).toBe(503);
+    expect((await proxy(request("/api/inbound-sales/warm", { headers: { authorization: "Bearer fake-cron-secret" } }))).status).toBe(200);
+    expect((await proxy(request("/api/inbound-sales/warm", { headers: { authorization: "Bearer wrong" } }))).status).toBe(503);
   });
 
   it("accepts a session, protects mutations by origin, and limits API tokens to reads", async () => {

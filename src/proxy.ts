@@ -10,7 +10,7 @@ import {
 
 // Public by design: the login flow itself.
 const PUBLIC_PATHS = new Set(["/login", "/api/auth/login", "/api/auth/logout", "/api/qbo/webhook", "/api/qbo/callback"]);
-const CRON_PATHS = new Set(["/api/qbo/cron", "/api/qbo/sheet-sync", "/api/snapshots/generate", "/api/sync", "/api/loop-health"]);
+const CRON_PATHS = new Set(["/api/qbo/cron", "/api/qbo/sheet-sync", "/api/snapshots/generate", "/api/sync", "/api/loop-health", "/api/inbound-sales/warm"]);
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 function noStore(response: NextResponse) {

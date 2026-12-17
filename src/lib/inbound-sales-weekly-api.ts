@@ -23,11 +23,17 @@ import {
 } from "@/lib/inbound-sales-weekly";
 import { SPEED_TO_APPT_WEEKLY_SQL } from "@/lib/inbound-sales-sql";
 import { buildSpeedToAppt, SPEED_TO_APPT_TREND_WEEKS } from "@/lib/inbound-sales-speed-to-appt";
-import { createTtlCache } from "@/lib/ttl-cache";
+import { LAST_GOOD_TTL_SEC, createLastGoodCache, type LastGoodMode, type LastGoodResult } from "@/lib/last-good-cache";
+import { inboundLastGoodStore } from "@/lib/runtime-cache-store";
 
-/** The CSR views are slow when cold, so the finished response is cached in memory for 5 minutes (keyed by the current Monday, CT). */
+/** The CSR views are slow when cold. A fresh payload is reused for 5 minutes; the last good one lives in Runtime Cache for a week. */
 export const WEEKLY_CACHE_TTL_MS = 5 * 60 * 1000;
-export const weeklyCache = createTtlCache<InboundWeeklyResponse>({ ttlMs: WEEKLY_CACHE_TTL_MS, maxStaleMs: 30 * 60 * 1000 });
+export const weeklyCache = createLastGoodCache<InboundWeeklyResponse>({
+  store: inboundLastGoodStore(),
+  freshMs: WEEKLY_CACHE_TTL_MS,
+  ttlSec: LAST_GOOD_TTL_SEC,
+  onRefreshError: (error) => console.error("[inbound-sales/weekly] refresh", error instanceof Error ? error.message : error),
+});
 
 /*
  * /inbound-sales weekly API. READ-ONLY: every statement is a plain SELECT inside a READ ONLY transaction (queryReadOnly).
@@ -63,7 +69,16 @@ export async function loadWeekly(today: string = chicagoToday()): Promise<Inboun
 }
 
 
+function weeklyKey(today: string): string {
+  return `weekly:${weekStartOf(today)}:${today}`;
+}
+
 /** Cached weekly payload. The key includes the Chicago day, so the cache also rolls over at midnight and on Monday. */
-export function getWeeklyCached(today: string = chicagoToday(), loader: (today: string) => Promise<InboundWeeklyResponse> = loadWeekly) {
-  return weeklyCache.get(weekStartOf(today) + ":" + today, () => loader(today));
+export function getWeeklyCached(today: string = chicagoToday(), loader: (today: string) => Promise<InboundWeeklyResponse> = loadWeekly, mode: LastGoodMode = "swr"): Promise<LastGoodResult<InboundWeeklyResponse>> {
+  return weeklyCache.get(weeklyKey(today), () => loader(today), mode);
+}
+
+/** Await a database refresh. Used by the cron warmer. Serves the last good payload when the query fails and one exists. */
+export function refreshWeekly(today: string = chicagoToday(), loader: (today: string) => Promise<InboundWeeklyResponse> = loadWeekly): Promise<LastGoodResult<InboundWeeklyResponse>> {
+  return weeklyCache.get(weeklyKey(today), () => loader(today), "refresh");
 }

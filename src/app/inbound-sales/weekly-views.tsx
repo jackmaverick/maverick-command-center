@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { addDays, pctVsAvg, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
+import { Loader2, RefreshCw } from "lucide-react";
+import { updatedLabel } from "@/lib/format-updated";
+import { addDays, pctVsAvg, WEEKDAY_LABELS, type InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
 
 export type WeeklyState = { status: "loading" } | { status: "error" } | { status: "ready"; data: InboundWeeklyResponse };
 
@@ -21,6 +23,21 @@ export function useWeeklyData(): WeeklyState {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export const shortDate = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
+export const weekdayDateLabel = (day: string) => `${WEEKDAY_LABELS[(new Date(Date.parse(`${day}T00:00:00Z`)).getUTCDay() + 6) % 7]} ${shortDate(day)}`;
+
+export function UpdatedLine({ at, stale, className = "mt-2 text-xs text-slate-500" }: { at?: string; stale?: boolean; className?: string }) {
+  if (!at) return null;
+  return <p className={className}>{updatedLabel(at, Boolean(stale))}</p>;
+}
+
+export function RefreshButton({ onClick, refreshing = false }: { onClick: () => void; refreshing?: boolean }) {
+  return (
+    <button type="button" onClick={onClick} disabled={refreshing} aria-busy={refreshing || undefined} className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10 disabled:cursor-wait disabled:opacity-70">
+      {refreshing ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
+      Refresh
+    </button>
+  );
+}
 export const weekRange = (weekStart: string) => `${shortDate(weekStart)}–${shortDate(addDays(weekStart, 6))}`;
 export const n1 = (value: number) => (Math.abs(value - Math.round(value)) < 0.05 ? String(Math.round(value)) : value.toFixed(1));
 

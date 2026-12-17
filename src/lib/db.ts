@@ -1,5 +1,12 @@
 import { Pool } from "pg";
 
+/** Default statement timeout for queryReadOnly (ms). */
+export const QUERY_READ_ONLY_TIMEOUT_MS = 25000;
+/** Pool client timeout (ms). Must stay at or above QUERY_READ_ONLY_TIMEOUT_MS. */
+export const POOL_QUERY_TIMEOUT_MS = 30000;
+/** Pool session statement_timeout (ms), same ceiling as POOL_QUERY_TIMEOUT_MS. */
+export const POOL_STATEMENT_TIMEOUT_MS = 30000;
+
 let pool: Pool | null = null;
 
 export function getPool(): Pool {
@@ -16,8 +23,10 @@ export function getPool(): Pool {
       max: 5,
       connectionTimeoutMillis: 5000,
       idleTimeoutMillis: 30000,
-      statement_timeout: 12000,
-      query_timeout: 15000,
+      // Client-side query_timeout and the server statement_timeout share one ceiling.
+      // queryReadOnly lowers statement_timeout per transaction (default 25s).
+      statement_timeout: POOL_STATEMENT_TIMEOUT_MS,
+      query_timeout: POOL_QUERY_TIMEOUT_MS,
       ssl: { rejectUnauthorized: false },
     });
 
@@ -46,10 +55,10 @@ export async function queryOne<T = Record<string, unknown>>(
 }
 
 /**
- * Runs one SELECT inside a READ ONLY transaction with its own statement timeout (the pool default of 12 s is too tight for the
- * metrics.v_csr_* views, which take ~8-12 s cold). The database itself rejects any write attempted through this helper.
+ * Runs one SELECT inside a READ ONLY transaction with its own statement timeout (default 25s; the pool allows 30s).
+ * The metrics.v_csr_* views take ~8-12s cold and sometimes longer. The database rejects any write attempted through this helper.
  */
-export async function queryReadOnly<T = Record<string, unknown>>(text: string, params?: unknown[], timeoutMs = 14000): Promise<T[]> {
+export async function queryReadOnly<T = Record<string, unknown>>(text: string, params?: unknown[], timeoutMs = QUERY_READ_ONLY_TIMEOUT_MS): Promise<T[]> {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN READ ONLY");
