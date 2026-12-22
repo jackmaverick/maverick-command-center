@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { CallActivity, type ActivityFeed } from "./call-activity";
 import type { MonthlyState } from "@/app/monthly-pace/monthly-views";
+import type { ReviewData } from "@/lib/lead-review";
 import { LIZ_OUTBOUND_DAILY_COPY, NestedDayBarCard } from "@/app/inbound-sales/nested-day-bars";
 import { usePolledJson } from "@/app/inbound-sales/use-polled-json";
 import { n1, RefreshButton, UpdatedLine, weekdayDateLabel, type WeeklyState } from "@/app/inbound-sales/weekly-views";
@@ -393,6 +394,7 @@ type DailyBody = ActivityFeed & {
 };
 
 export function LizScorecardPage() {
+  const review = usePolledJson<ReviewData>("/api/inbound-sales/lead-review");
   const weeklyFeed = usePolledJson<InboundWeeklyResponse>("/api/inbound-sales/weekly");
   const monthlyFeed = usePolledJson<InboundMonthlyResponse>("/api/inbound-sales/monthly");
   const dailyFeed = usePolledJson<DailyBody>("/api/inbound-sales/liz-daily");
@@ -414,13 +416,14 @@ export function LizScorecardPage() {
     <LizScorecardView
       weekly={weekly}
       monthly={monthly}
-      lizByDay={lizByDay}
-      refreshing={weeklyFeed.refreshing || monthlyFeed.refreshing || dailyFeed.refreshing}
-      refreshError={weeklyFeed.refreshError || monthlyFeed.refreshError || dailyFeed.refreshError}
+      lizByDay={lizByDay ? {...lizByDay,review} : undefined}
+      refreshing={weeklyFeed.refreshing || monthlyFeed.refreshing || dailyFeed.refreshing || review.refreshing}
+      refreshError={weeklyFeed.refreshError || monthlyFeed.refreshError || dailyFeed.refreshError || review.refreshError}
       onRefresh={() => {
         void weeklyFeed.reload(true);
         void monthlyFeed.reload(true);
         void dailyFeed.reload(true);
+        void review.reload(true);
       }}
     />
   );

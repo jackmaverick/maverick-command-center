@@ -27,6 +27,7 @@ const LIZ_METRIC_IDS = new Set(["booked", "speed"]);
 export const INBOUND_SALES_POLL_PATHS = {
   weekly: "/api/inbound-sales/weekly",
   lizDaily: "/api/inbound-sales/liz-daily",
+  review: "/api/inbound-sales/lead-review",
 } as const;
 
 export type OutboundDailyState = ActivityFeed & {

@@ -1,6 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import {LeadReview} from "./lead-review";
+import type {ReviewData} from "@/lib/lead-review";
+import type {PolledJson} from "../inbound-sales/use-polled-json";
 import { useState } from "react";
 import { PhoneIncoming, PhoneOutgoing, Users, CalendarCheck } from "lucide-react";
 import { addDays, weekStartOf } from "@/lib/inbound-sales-weekly";
@@ -8,6 +11,7 @@ import type { LizDailyCall } from "@/lib/liz-daily";
 import { UpdatedLine, weekdayDateLabel } from "../inbound-sales/weekly-views";
 
 export type ActivityFeed = {
+  review?: Pick<PolledJson<ReviewData>,"data"|"status"|"refreshError">;
   activity?: LizDailyCall[];
   today?: string | null;
   fetched_at?: string;
@@ -89,5 +93,7 @@ export function CallActivity({ feed, weekly = false }: { feed?: ActivityFeed; we
         <p className="mt-4 border-t border-white/10 pt-3">{period.conversations} outbound conversations · Contact rate uses recorded answers excluding likely voicemail. Conversations require 15 customer words or two turns.</p>
       </div>
     </div>}
+    {feed?.review?.data ? <LeadReview key={String(previous)} data={feed.review.data} weekly={weekly} previous={previous}/> :
+      <p role="status">{feed?.review?.status==="error"?"Team lead data unavailable. Refresh to retry.":"Loading team lead data…"}</p>}
   </section>;
 }

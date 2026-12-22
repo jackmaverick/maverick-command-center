@@ -155,8 +155,8 @@ describe("page", () => {
     expect(out).toContain("Loading weekly data");
     expect(out).toContain("Loading Liz");
   });
-  it("loads weekly and Liz daily only, so Refresh and the 15-minute poll skip monthly", () => {
-    expect(Object.values(INBOUND_SALES_POLL_PATHS)).toEqual(["/api/inbound-sales/weekly", "/api/inbound-sales/liz-daily"]);
+  it("refreshes weekly, Liz daily and team lead review without monthly", () => {
+    expect(Object.values(INBOUND_SALES_POLL_PATHS)).toEqual(["/api/inbound-sales/weekly", "/api/inbound-sales/liz-daily", "/api/inbound-sales/lead-review"]);
     const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
     expect(source).not.toMatch(/inbound-sales\/monthly/);
   });
