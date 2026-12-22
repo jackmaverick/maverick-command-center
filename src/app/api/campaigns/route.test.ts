@@ -156,6 +156,74 @@ describe("GET /api/campaigns", () => {
     expect(rv.shadowDecisions12w).toBe(63);
     expect(rv.notSentLabel).toBe("shadow decisions");
   });
+  it("review-system exposes upcoming asks and template approval issues", async () => {
+    const beat = new Date();
+    query.mockImplementation(async (sql: string) => {
+      const q = String(sql);
+      if (q.includes("FROM public.service_heartbeats")) {
+        return [
+          {
+            service: "mac-mini:review-system",
+            version: "v",
+            status: "ok",
+            last_beat_at: beat,
+            last_ok_at: beat,
+            expected_interval_s: 300,
+            mode: "shadow",
+            due: 13,
+            sent: 0,
+            shadow: 13,
+            errors: 0,
+            held: 13,
+            delivered: null,
+          },
+        ];
+      }
+      if (q.includes("'rv_review_system' AS key")) {
+        return [{ key: "rv_review_system", wk: "2026-12-07", real: 0, not_sent: 10 }];
+      }
+      if (q.includes("templates_approved")) {
+        return [
+          {
+            send_enabled: false,
+            send_enabled_updated: new Date("2026-10-14T16:06:22Z"),
+            email_enabled: false,
+            reply_link_enabled: false,
+            referral_enabled: false,
+            daily_cap: 3,
+            last_sent: null,
+            real_recent: 0,
+            shadow_rows_12w: 10,
+            sent_today: 0,
+            sent_7d: 0,
+            active_members: 14,
+            upcoming: 1,
+            due_now: 10,
+            overdue_24h: 3,
+            due_past: 13,
+            next_at: new Date("2026-12-22T16:00:00Z"),
+            next_day: "2026-12-22",
+            next_day_count: 1,
+            templates_total: 10,
+            templates_approved: 0,
+            latest_run_at: new Date("2026-12-22T15:11:08Z"),
+            latest_run_mode: "shadow:events",
+            latest_run_error: null,
+          },
+        ];
+      }
+      return [];
+    });
+    const body = await (await GET()).json();
+    const rv = body.campaigns.find((c: { id: string }) => c.id === "rv:review_system");
+    expect(rv.name).toBe("Google Reviews request");
+    expect(rv.upcoming).toBe(1);
+    expect(rv.dueNow).toBe(10);
+    expect(rv.overdue24h).toBe(3);
+    expect(rv.status).toBe("shadow");
+    expect(rv.issues.some((i: string) => /0 of 10 active templates approved/.test(i))).toBe(true);
+    expect(rv.working.some((w: string) => /14 active\/pending member/.test(w))).toBe(true);
+  });
   it("fails closed without leaking errors", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     query.mockRejectedValue(new Error("connect ECONNREFUSED secret-host"));

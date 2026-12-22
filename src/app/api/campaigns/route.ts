@@ -538,23 +538,69 @@ export async function GET() {
       query<{
         send_enabled: boolean | null;
         send_enabled_updated: Date | null;
+        email_enabled: boolean | null;
+        reply_link_enabled: boolean | null;
+        referral_enabled: boolean | null;
+        daily_cap: number | null;
         last_sent: Date | null;
         real_recent: number;
         shadow_rows_12w: number;
         sent_today: number;
         sent_7d: number;
+        active_members: number;
+        upcoming: number;
+        due_now: number;
+        overdue_24h: number;
+        due_past: number;
+        next_at: Date | null;
+        next_day: string | null;
+        next_day_count: number | null;
+        templates_total: number;
+        templates_approved: number;
+        latest_run_at: Date | null;
+        latest_run_mode: string | null;
+        latest_run_error: string | null;
       }>(
         `WITH real AS (
            SELECT sent_at FROM public.rv_sends WHERE sent_at IS NOT NULL
            UNION ALL SELECT sent_at FROM public.rv_member_steps WHERE sent_at IS NOT NULL
-           UNION ALL SELECT sent_at FROM public.rv_reply_sends WHERE sent_at IS NOT NULL)
+           UNION ALL SELECT sent_at FROM public.rv_reply_sends WHERE sent_at IS NOT NULL),
+         queue AS (
+           SELECT next_step_at
+             FROM public.rv_members_v
+            WHERE status IN ('active', 'pending', 'held')
+              AND COALESCE(status_reason, '') <> 'proof_test_row'
+              AND (job_number IS NOT NULL OR COALESCE(homeowner, '') NOT ILIKE 'TEST%')),
+         next_day AS (
+           SELECT to_char(min(next_step_at) AT TIME ZONE '${TZ}', 'YYYY-MM-DD') AS d
+             FROM queue WHERE next_step_at IS NOT NULL AND next_step_at >= now())
          SELECT (SELECT (value)::text::boolean FROM public.rv_settings WHERE key = 'send_enabled') AS send_enabled,
                 (SELECT updated_at FROM public.rv_settings WHERE key = 'send_enabled') AS send_enabled_updated,
+                (SELECT (value)::text::boolean FROM public.rv_settings WHERE key = 'email_enabled') AS email_enabled,
+                (SELECT (value)::text::boolean FROM public.rv_settings WHERE key = 'reply_link_enabled') AS reply_link_enabled,
+                (SELECT (value)::text::boolean FROM public.rv_settings WHERE key = 'referral_enabled') AS referral_enabled,
+                (SELECT (value)::text::numeric FROM public.rv_settings WHERE key = 'daily_cap') AS daily_cap,
                 (SELECT max(sent_at) FROM real) AS last_sent,
                 (SELECT count(*) FROM real WHERE sent_at >= ${RECENT})::int AS real_recent,
                 (SELECT count(*) FROM public.rv_shadow_log WHERE at >= ${WINDOW_START})::int AS shadow_rows_12w,
                 (SELECT count(*) FROM real WHERE ${ctDay("sent_at")})::int AS sent_today,
-                (SELECT count(*) FROM real WHERE sent_at >= now() - interval '7 days')::int AS sent_7d`,
+                (SELECT count(*) FROM real WHERE sent_at >= now() - interval '7 days')::int AS sent_7d,
+                (SELECT count(*) FROM queue)::int AS active_members,
+                (SELECT count(*) FROM queue WHERE next_step_at IS NOT NULL AND next_step_at >= now())::int AS upcoming,
+                (SELECT count(*) FROM queue WHERE next_step_at IS NOT NULL AND next_step_at < now()
+                   AND next_step_at >= now() - interval '24 hours')::int AS due_now,
+                (SELECT count(*) FROM queue WHERE next_step_at IS NOT NULL AND next_step_at < now() - interval '24 hours')::int AS overdue_24h,
+                (SELECT count(*) FROM queue WHERE next_step_at IS NOT NULL AND next_step_at < now())::int AS due_past,
+                (SELECT min(next_step_at) FROM queue WHERE next_step_at IS NOT NULL AND next_step_at >= now()) AS next_at,
+                (SELECT d FROM next_day) AS next_day,
+                (SELECT count(*)::int FROM queue q, next_day nd
+                  WHERE q.next_step_at IS NOT NULL AND q.next_step_at >= now()
+                    AND to_char(q.next_step_at AT TIME ZONE '${TZ}', 'YYYY-MM-DD') = nd.d) AS next_day_count,
+                (SELECT count(*) FROM public.rv_templates WHERE active)::int AS templates_total,
+                (SELECT count(*) FROM public.rv_templates WHERE active AND approved_at IS NOT NULL)::int AS templates_approved,
+                (SELECT started_at FROM public.rv_runs ORDER BY started_at DESC LIMIT 1) AS latest_run_at,
+                (SELECT mode FROM public.rv_runs ORDER BY started_at DESC LIMIT 1) AS latest_run_mode,
+                (SELECT error FROM public.rv_runs ORDER BY started_at DESC LIMIT 1) AS latest_run_error`,
       ),
       query<WeekRow & { last_sent: Date | null }>(
         `SELECT 'legacy_google_review' AS key, ${wk("last_asked_at")} AS wk, count(*)::int AS real, 0 AS not_sent,
@@ -898,17 +944,35 @@ export async function GET() {
       const shadowDecisions12w = rvWeekly.reduce((a, r) => a + num(r.not_sent), 0);
       const weekly = fillWeeks(weekKeys, rvWeekly.map((r) => ({ ...r, not_sent: 0 })));
       const issues: string[] = [];
+      const working: string[] = [];
       if (t?.send_enabled === false)
         issues.push(
           `rv_settings.send_enabled = false${t.send_enabled_updated ? ` since ${new Date(t.send_enabled_updated).toLocaleDateString("en-US", { timeZone: TZ, month: "numeric", day: "numeric" })}` : ""}.`,
         );
       if (!t?.last_sent) issues.push("Has never delivered a review request.");
+      const templatesApproved = num(t?.templates_approved);
+      const templatesTotal = num(t?.templates_total);
+      if (templatesTotal > 0 && templatesApproved < templatesTotal) {
+        issues.push(
+          `${templatesApproved} of ${templatesTotal} active templates approved (rv_templates).`,
+        );
+      }
+      if (t?.latest_run_error) issues.push(`Latest rv_runs error: ${t.latest_run_error}`);
+      if (rvWorker && !rvWorker.stale) {
+        working.push("Evaluates candidates every few minutes.");
+        if (t?.latest_run_mode) working.push(`Latest run mode: ${t.latest_run_mode}.`);
+      }
+      if (num(t?.active_members) > 0) {
+        working.push(
+          `${num(t?.active_members)} active/pending member(s) in the review queue (${num(t?.upcoming)} upcoming asks).`,
+        );
+      }
       push(
         {
           id: "rv:review_system",
-          name: "Review-request system",
+          name: "Google Reviews request",
           group: "Reviews",
-          source: "rv_settings / rv_sends / rv_member_steps / rv_shadow_log + review-system heartbeat",
+          source: "rv_settings / rv_sends / rv_members_v / rv_shadow_log + review-system heartbeat",
           manual: false,
           lastRealSendAt: iso(t?.last_sent),
           sendsVisible: true,
@@ -916,17 +980,25 @@ export async function GET() {
           shadowDecisions12w,
           weekly,
           issues,
-          working: rvWorker && !rvWorker.stale ? ["Evaluates candidates every few minutes."] : [],
+          working,
+          duePast: num(t?.due_past),
+          upcoming: num(t?.upcoming),
+          sentToday: num(t?.sent_today),
+          sent7d: num(t?.sent_7d),
+          dueNow: num(t?.due_now),
+          overdue24h: num(t?.overdue_24h),
+          nextAt: iso(t?.next_at),
+          nextDay: t?.next_day ?? null,
+          nextDayCount: t?.next_day_count == null ? null : num(t.next_day_count),
         },
         {
           config: t?.send_enabled ? "on" : "shadow",
           heartbeat: rvHb,
           realRecent: num(t?.real_recent),
           failedRecent: 0,
+          queuedPastDue: num(t?.due_past),
         },
       );
-      campaigns[campaigns.length - 1].sentToday = num(t?.sent_today);
-      campaigns[campaigns.length - 1].sent7d = num(t?.sent_7d);
     }
     {
       const rows = legacyReview.filter((r) => r.wk);

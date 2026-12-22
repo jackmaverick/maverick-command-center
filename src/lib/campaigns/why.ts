@@ -13,7 +13,8 @@ export const OWNER_WHY: Record<string, string> = {
   "legacy:google_review": "Retired Oct 14. Replaced by the Review-request system.",
   "out:storm-hail-1in": "One-time April storm email, not ongoing.",
   "sched:other_scheduled": "A catch-all bucket for scheduled messages that don't belong to a named campaign. Not counted in the status totals.",
-  "rv:review_system": "Test mode only. None of its 10 templates is approved.",
+  "rv:review_system":
+    "Shadow / test mode. send_enabled is off and none of its active templates are approved — open Marketing → Reviews for queue and run detail.",
   "seq:filing_claim": "Live, but the 6 jobs already in Claim # Needed got there before it went live.",
   "seq:sent_est_insurance": "Live. The only job in that status is on hold for Jack.",
   "sched:contact_info_gap": "Quiet since Nov 26. Being checked.",
