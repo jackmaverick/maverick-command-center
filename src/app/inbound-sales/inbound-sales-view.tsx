@@ -1,5 +1,6 @@
 "use client";
 
+import { CallActivity, type ActivityFeed } from "../liz/call-activity";
 import { useState } from "react";
 import { ArrowDownToLine, ArrowRight, CalendarClock, CalendarDays, Check, ChevronDown, ShieldCheck, Target, TrendingUp, Users, Zap } from "lucide-react";
 import { CoachingCard, KpiTileBody, LizCallsSection, TrendWorkspace } from "./csr-views";
@@ -23,7 +24,12 @@ const metrics = [
 /** Rendered on this page. The other metric ids stay in `metrics` so a card can come back by adding its id here. */
 const LIZ_METRIC_IDS = new Set(["booked", "speed"]);
 
-export type OutboundDailyState = {
+export const INBOUND_SALES_POLL_PATHS = {
+  weekly: "/api/inbound-sales/weekly",
+  lizDaily: "/api/inbound-sales/liz-daily",
+} as const;
+
+export type OutboundDailyState = ActivityFeed & {
   series: { day: string; outbound: number; outbound_conversations: number }[] | null;
   today: string | null;
   stale?: boolean;
@@ -63,15 +69,15 @@ export function InboundSalesView({ state, onRefresh, refreshing = false, refresh
 
   return (
     <div className="min-h-screen bg-[#0b1018] text-[#e6edf3]">
-      <div className="mx-auto max-w-[1600px] space-y-7 px-4 py-6 sm:px-7 lg:px-10 lg:py-9">
+      <div className="mx-auto max-w-5xl space-y-7 px-4 py-6 sm:px-7 lg:px-10 lg:py-9">
         <header>
           <div className="mb-3 flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em]">
             <span className="text-teal-300">Revenue intelligence</span>
             <span className="text-slate-600">/</span>
-            <span className="rounded border border-teal-300/20 bg-teal-300/5 px-2 py-1 text-teal-200">Weekly view · live from the metrics views</span>
+            <span className="rounded border border-teal-300/20 bg-teal-300/5 px-2 py-1 text-teal-200">Inside sales · CSR</span>
           </div>
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Liz: Inbound Sales</h1>
+            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Liz’s Weekly Review</h1>
             {onRefresh ? <RefreshButton onClick={onRefresh} refreshing={refreshing} /> : null}
           </div>
           <p className="mt-3 max-w-3xl text-sm leading-relaxed text-slate-400">{ready ? "Her bookings, speed to lead, calls, and coaching. Last complete week " + lastWeekLabel + " vs her average" + (ready.csr.avg.lizAverageStart ? " since " + shortDate(ready.csr.avg.lizAverageStart) : "") + ", plus this week so far (" + thisWeekLabel + "). Today is " + MONTHS_LONG[m - 1] + " " + d + ", " + y + "." : "Her bookings, speed to lead, calls, and coaching."} Weeks run Monday–Sunday, Central time, and reset Monday at 12:00 am.</p>
@@ -79,12 +85,14 @@ export function InboundSalesView({ state, onRefresh, refreshing = false, refresh
           {refreshError ? <p role="status" className="mt-2 text-xs text-amber-200">{refreshError}</p> : null}
         </header>
 
+        <CallActivity feed={outboundDaily} weekly />
+
         <section aria-labelledby="scorecard-heading">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h2 id="scorecard-heading" className="text-sm font-semibold">Liz this week <span className="ml-2 font-normal text-slate-500">/ bookings and speed to lead</span></h2>
             <span className="text-xs text-slate-400">Select a metric to explore its trend</span>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2">
             {visibleMetrics.map((metric) => {
               const Icon = metric.icon;
               const active = selectedMetric === metric.id;
@@ -112,10 +120,12 @@ export function InboundSalesView({ state, onRefresh, refreshing = false, refresh
           </div>
         </section>
 
+        <details open className="space-y-4"><summary className="cursor-pointer text-sm text-slate-300">Call history and conversation trends</summary>
         <LizCallsSection state={state} />
 
         {outboundDaily?.series && outboundDaily.today ? <NestedDayBarCard copy={LIZ_OUTBOUND_DAILY_COPY} rows={outboundDaily.series.map((row) => ({ day: row.day, outer: row.outbound, inner: row.outbound_conversations }))} today={outboundDaily.today} stale={outboundDaily.stale} /> : null}
 
+        </details>
         <CoachingCard state={state} />
 
         <section aria-labelledby="definitions-heading" className="rounded-2xl border border-white/10 bg-[#111a26]">

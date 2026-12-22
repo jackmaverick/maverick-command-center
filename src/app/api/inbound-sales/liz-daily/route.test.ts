@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const queryReadOnly = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/db", () => ({ queryReadOnly }));
@@ -9,9 +9,12 @@ import { GET } from "./route";
 const call = () => GET(new Request("https://example.test/api/inbound-sales/liz-daily"));
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(new Date("2026-12-16T18:00:00Z"));
   queryReadOnly.mockReset();
   await clearLizByDayCache();
 });
+
+afterEach(() => { vi.useRealTimers(); });
 
 describe("GET /api/inbound-sales/liz-daily", () => {
   it("returns the fixture rows for Liz's current week", async () => {

@@ -1,29 +1,40 @@
 import { queryReadOnly } from "@/lib/db";
 import { LAST_GOOD_TTL_SEC, createLastGoodCache, type LastGoodMode, type LastGoodResult } from "@/lib/last-good-cache";
 import { WEEKLY_CACHE_TTL_MS } from "@/lib/inbound-sales-weekly-api";
-import { chicagoToday, weekStartOf, WEEKDAY_LABELS } from "@/lib/inbound-sales-weekly";
+import { addDays, chicagoToday, weekStartOf, WEEKDAY_LABELS } from "@/lib/inbound-sales-weekly";
 import { lastSevenDays } from "@/lib/nested-day-bars";
 import { inboundLastGoodStore } from "@/lib/runtime-cache-store";
 
 export const LIZ_CSR_NAME = "Liz Zick";
 
 export const LIZ_BY_DAY_SQL = `
-SELECT to_char(day::date, 'YYYY-MM-DD') AS day,
-       calls::int AS calls,
-       outbound::int AS outbound,
-       outbound_conversations::int AS outbound_conversations,
-       inbound_answered::int AS inbound_answered,
-       unique_customers::int AS unique_customers
-FROM metrics.v_csr_calls_daily
-WHERE csr_name = $1
-  AND day >= $2::date
-  AND day <= $3::date
-ORDER BY day`;
+WITH staff AS (
+  SELECT quo_user_id FROM metrics.csr_staff
+  WHERE staff_name = $1 AND active AND is_csr AND quo_user_id IS NOT NULL
+), activity AS (
+  SELECT day_ct, direction, quo_answered, is_voicemail_like, is_conversation, counterparty_hash
+  FROM metrics.v_csr_calls c
+  WHERE day_ct BETWEEN $2::date AND $3::date AND is_customer_facing
+    AND ((direction = 'outbound' AND openphone_user_id = (SELECT quo_user_id FROM staff))
+      OR (is_inbound_answered AND handled_by = (SELECT quo_user_id FROM staff)))
+)
+SELECT to_char(d, 'YYYY-MM-DD') AS day,
+       count(direction)::int AS calls,
+       count(*) FILTER (WHERE direction = 'outbound')::int AS outbound,
+       count(*) FILTER (WHERE direction = 'outbound' AND quo_answered AND NOT is_voicemail_like)::int AS answered,
+       count(*) FILTER (WHERE direction = 'outbound' AND is_conversation)::int AS outbound_conversations,
+       count(*) FILTER (WHERE direction = 'inbound')::int AS inbound_answered,
+       count(DISTINCT counterparty_hash)::int AS unique_customers
+FROM generate_series($2::date::timestamp, $3::date::timestamp, interval '1 day') d
+LEFT JOIN activity ON day_ct = d::date
+WHERE EXISTS (SELECT 1 FROM staff)
+GROUP BY d ORDER BY d`;
 
 export type LizDailyCall = {
   day: string;
   calls: number;
   outbound: number;
+  answered?: number;
   outbound_conversations: number;
   inbound_answered: number;
   unique_customers: number;
@@ -34,12 +45,13 @@ export type LizDailyCall = {
  * Weekly unique-customer totals stay on metrics.v_csr_calls_weekly. Do not add up unique_customers:
  * the same person can appear on more than one day, so the daily counts do not sum to the week.
  */
-export type LizOutboundDay = { day: string; outbound: number; outbound_conversations: number };
+export type LizOutboundDay = Pick<LizDailyCall, "day" | "outbound" | "outbound_conversations">;
 
 export type LizDailyBundle = {
   today: string;
   table: LizDailyCall[];
   series: LizOutboundDay[];
+  activity?: LizDailyCall[];
 };
 
 /** Mon 12/14 and Tue 12/15, the expected rows once metrics.v_csr_calls_daily is live. */
@@ -98,9 +110,16 @@ export function outboundSeries(rows: LizDailyCall[]): LizOutboundDay[] {
 }
 
 export async function loadLizByDay(today: string = chicagoToday()): Promise<LizDailyBundle> {
-  const from = lastSevenDays(today)[0];
+  const from = addDays(weekStartOf(today), -7);
   const rows = await queryReadOnly<LizDailyRow>(LIZ_BY_DAY_SQL, [LIZ_CSR_NAME, from, today], 25000);
-  return { today, table: selectLizByDay(rows, today), series: outboundSeries(rows) };
+  if (!rows.length) throw new Error("Liz's active call identity is unavailable");
+  const chartStart = lastSevenDays(today)[0];
+  return {
+    today,
+    table: selectLizByDay(rows, today),
+    series: outboundSeries(rows.filter(row => row.day >= chartStart)),
+    activity: rows,
+  };
 }
 
 const lizByDayCache = createLastGoodCache<LizDailyBundle>({
@@ -111,7 +130,7 @@ const lizByDayCache = createLastGoodCache<LizDailyBundle>({
 });
 
 function keyFor(today: string): string {
-  return `liz-daily:${lastSevenDays(today)[0]}:${today}`;
+  return `liz-activity-v2:${today}`;
 }
 
 export function getLizByDayCached(today: string = chicagoToday(), loader: (today: string) => Promise<LizDailyBundle> = loadLizByDay, mode: LastGoodMode = "swr"): Promise<LastGoodResult<LizDailyBundle>> {

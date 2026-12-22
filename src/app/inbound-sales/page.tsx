@@ -1,21 +1,12 @@
 "use client";
 
 import type { InboundWeeklyResponse } from "@/lib/inbound-sales-weekly";
-import { InboundSalesView, type OutboundDailyState } from "./inbound-sales-view";
+import { InboundSalesView, INBOUND_SALES_POLL_PATHS, type OutboundDailyState } from "./inbound-sales-view";
 import { usePolledJson } from "./use-polled-json";
 import type { WeeklyState } from "./weekly-views";
 
-/** Paths this page loads, refreshes, and polls. Monthly stays on /liz and /monthly-pace. */
-export const INBOUND_SALES_POLL_PATHS = {
-  weekly: "/api/inbound-sales/weekly",
-  lizDaily: "/api/inbound-sales/liz-daily",
-} as const;
-
-type DailyBody = {
+type DailyBody = Partial<OutboundDailyState> & {
   available?: boolean;
-  series?: { day: string; outbound: number; outbound_conversations: number }[] | null;
-  today?: string | null;
-  stale?: boolean;
 };
 
 export default function InboundSalesPage() {
@@ -25,6 +16,8 @@ export default function InboundSalesPage() {
     ? { status: "ready", data: weekly.data }
     : weekly.status === "error" ? { status: "error" } : { status: "loading" };
   const outboundDaily: OutboundDailyState | undefined = daily.status === "loading" ? undefined : {
+    activity: daily.data?.activity,
+    fetched_at: daily.data?.fetched_at,
     series: daily.data?.available && Array.isArray(daily.data.series) ? daily.data.series : null,
     today: daily.data?.today ?? null,
     stale: daily.data?.stale,

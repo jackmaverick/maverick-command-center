@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import Link from "next/link";
+import { CallActivity, type ActivityFeed } from "./call-activity";
 import type { MonthlyState } from "@/app/monthly-pace/monthly-views";
 import { LIZ_OUTBOUND_DAILY_COPY, NestedDayBarCard } from "@/app/inbound-sales/nested-day-bars";
 import { usePolledJson } from "@/app/inbound-sales/use-polled-json";
@@ -158,7 +158,7 @@ export type LizByDayRow = {
   unique_customers: number;
 };
 
-export type LizByDayState = {
+export type LizByDayState = ActivityFeed & {
   rows: LizByDayRow[] | null;
   series?: { day: string; outbound: number; outbound_conversations: number }[] | null;
   today?: string | null;
@@ -247,8 +247,8 @@ function column(trio: NumTrio, which: "thisWeek" | "lastWeek" | "average"): numb
 }
 
 export function LizScorecardView({ weekly, monthly, lizByDay, onRefresh, refreshing = false, refreshError = null }: { weekly: WeeklyState; monthly: MonthlyState; lizByDay?: LizByDayState; onRefresh?: () => void; refreshing?: boolean; refreshError?: string | null }) {
-  if (weekly.status === "loading") return <Status text="Loading Liz's scorecard…" />;
-  if (weekly.status === "error") return <Status text="Could not load Liz's scorecard. Refresh to retry." />;
+  if (weekly.status === "loading") return <><CallActivity feed={lizByDay} /><Status text="Loading Liz's scorecard…" /></>;
+  if (weekly.status === "error") return <><CallActivity feed={lizByDay} /><Status text="Could not load Liz's scorecard. Refresh to retry." />{onRefresh && <RefreshButton onClick={onRefresh} refreshing={refreshing} />}</>;
   const model = buildLizScorecard(weekly.data, monthly.status === "ready" ? monthly.data : null);
   const speed = model.speedToLead;
   const appt = model.speedToAppt;
@@ -265,11 +265,14 @@ export function LizScorecardView({ weekly, monthly, lizByDay, onRefresh, refresh
         </div>
         <div className="flex flex-col items-end gap-2">
           {onRefresh ? <RefreshButton onClick={onRefresh} refreshing={refreshing} /> : null}
-          <p className="max-w-xs text-right text-[11px] leading-5 text-slate-500">Monday–Sunday, Central time. Her average is {model.herAverage.label}. Her week is also on <Link href="/inbound-sales" className="text-teal-200 underline-offset-2 hover:underline">Liz: Inbound Sales</Link>.</p>
+
           {refreshError ? <p role="status" className="max-w-xs text-right text-[11px] text-amber-200">{refreshError}</p> : null}
         </div>
       </header>
 
+      <CallActivity feed={lizByDay} />
+      <details open className="space-y-5">
+        <summary className="cursor-pointer rounded-xl border border-white/10 p-4 text-sm font-semibold text-slate-200">Weekly sales, outcomes and coaching</summary>
       <section aria-label="This week so far, last week, and her average">
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold">Bookings and booked rate</h2>
@@ -376,11 +379,12 @@ export function LizScorecardView({ weekly, monthly, lizByDay, onRefresh, refresh
           {SPEED_TO_APPT_CAVEATS.map((line) => <li key={line}>{line}</li>)}
         </ul>
       </details>
+      </details>
     </div>
   );
 }
 
-type DailyBody = {
+type DailyBody = ActivityFeed & {
   available?: boolean;
   rows?: LizByDayRow[] | null;
   series?: { day: string; outbound: number; outbound_conversations: number }[] | null;
@@ -399,6 +403,8 @@ export function LizScorecardPage() {
     ? { status: "ready", data: monthlyFeed.data }
     : monthlyFeed.status === "error" ? { status: "error" } : { status: "loading" };
   const lizByDay: LizByDayState | undefined = dailyFeed.status === "loading" ? undefined : {
+    activity: dailyFeed.data?.activity,
+    fetched_at: dailyFeed.data?.fetched_at,
     rows: dailyFeed.data?.available && Array.isArray(dailyFeed.data.rows) ? dailyFeed.data.rows : null,
     series: dailyFeed.data?.available && Array.isArray(dailyFeed.data.series) ? dailyFeed.data.series : null,
     today: dailyFeed.data?.today ?? null,

@@ -26,6 +26,7 @@ export async function GET(request: Request) {
     return NextResponse.json(
       {
         available: true,
+        activity: result.value.activity,
         rows: result.value.table,
         series: result.value.series,
         today: result.value.today,
@@ -36,7 +37,7 @@ export async function GET(request: Request) {
       { headers: { "Cache-Control": result.stale ? "private, no-store" : "private, max-age=300" } },
     );
   } catch (error) {
-    if (isMissingRelation(error)) console.error("[liz-daily] view metrics.v_csr_calls_daily is not available");
+    if (isMissingRelation(error)) console.error("[liz-daily] call activity source is not available");
     else console.error("[liz-daily]", error instanceof Error ? error.message : error);
     return unavailable();
   }

@@ -52,7 +52,7 @@ export function NestedDayBarCard({ copy, rows, today, stale = false }: { copy: N
             const value = step * tick;
             return <g key={tick}><line x1={left} x2={right} y1={y(value)} y2={y(value)} stroke="#334155" strokeDasharray="3 6" opacity="0.6" /><text x={left - 10} y={y(value) + 4} textAnchor="end" fill="#94a3b8" fontSize="12">{value}</text></g>;
           })}
-          {days.map((day, index) => <DayBar key={day.day} day={day} index={index} left={left} slot={slot} base={base} top={top} y={y} />)}
+          {days.map((day, index) => <DayBar key={day.day} day={day} index={index} left={left} slot={slot} base={base} y={y} />)}
         </svg>
         <p className="mt-3 text-xs text-slate-300">{copy.rateLabel} <span className="font-mono text-teal-100">{rate}</span> <span className="text-slate-500">· {copy.innerName.toLowerCase()} ÷ {copy.outerName.toLowerCase()} over these 7 days</span></p>
       </div>
@@ -60,7 +60,7 @@ export function NestedDayBarCard({ copy, rows, today, stale = false }: { copy: N
   );
 }
 
-function DayBar({ day, index, left, slot, base, top, y }: { day: NestedDay; index: number; left: number; slot: number; base: number; top: number; y: (value: number) => number }) {
+function DayBar({ day, index, left, slot, base, y }: { day: NestedDay; index: number; left: number; slot: number; base: number; y: (value: number) => number }) {
   const x = left + slot * index + slot * 0.18;
   const width = slot * 0.64;
   const innerWidth = width * 0.62;
@@ -84,5 +84,5 @@ export const LIZ_OUTBOUND_DAILY_COPY: NestedBarCopy = {
   caption: "Outbound calls she placed, and how many became a conversation. The outline is every outbound call. The filled bar is a conversation.",
   outerName: "Outbound",
   innerName: "Conversations",
-  rateLabel: "Connect rate",
+  rateLabel: "Conversation rate",
 };

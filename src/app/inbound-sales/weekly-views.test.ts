@@ -11,7 +11,8 @@ import { CoachingCard, KpiTileBody, LizCallsSection, niceStep, TrendWorkspace } 
 import { InboundSalesView } from "./inbound-sales-view";
 import { LIZ_OUTBOUND_DAILY_COPY, NestedDayBarCard } from "./nested-day-bars";
 import { RefreshButton, SourceMix, WeeklyCrmChart, type WeeklyState } from "./weekly-views";
-import InboundSalesPage, { INBOUND_SALES_POLL_PATHS } from "./page";
+import InboundSalesPage from "./page";
+import { INBOUND_SALES_POLL_PATHS } from "./inbound-sales-view";
 import { lineSegments, SpeedToApptTileBody, SpeedToApptTrend } from "./speed-to-appt-views";
 
 const today = "2026-12-11";
@@ -57,7 +58,7 @@ describe("day-by-day and sources (kept)", () => {
 describe("Liz's inbound page", () => {
   const out = view(ready);
   it("keeps her bookings and speed to lead and drops the company-wide tiles", () => {
-    expect(out).toContain("Liz: Inbound Sales");
+    expect(out).toContain("Liz’s Weekly Review");
     expect(out).toContain("Booked");
     expect(out).toContain("Speed to lead");
     expect(out).toContain("59 min");
@@ -188,7 +189,7 @@ describe("speed to appointment", () => {
   it("page keeps the speed tile and leaves speed to appointment off, with no phone numbers or emails", () => {
     const out = view(ready);
     expect(out).not.toContain("Speed to appointment");
-    expect(out).toContain("Liz: Inbound Sales");
+    expect(out).toContain("Liz’s Weekly Review");
     expect(out).not.toContain("eight KPIs");
     expect(out).not.toMatch(/\d{3}[-. )]+\d{3}[-. ]\d{4}/);
   });

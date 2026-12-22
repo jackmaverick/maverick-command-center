@@ -140,6 +140,6 @@ describe("scorecard helpers", () => {
 
   it("adds Liz's scorecard to the sales-funnel nav", () => {
     const sales = navigationGroups.find((group) => group.label === "Sales Funnel");
-    expect(sales?.tabs).toContainEqual({ href: "/liz", label: "Liz's Scorecard" });
+    expect(sales?.tabs).toContainEqual({ href: "/liz", label: "Liz · Daily" });
   });
 });

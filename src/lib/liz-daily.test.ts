@@ -24,10 +24,10 @@ describe("Liz by day", () => {
     expect(lizDayLabel("2026-12-15")).toBe("Tue Dec 15");
   });
 
-  it("queries the last 7 days for Liz with a 25s read-only timeout and does not put unique customers on the chart series", async () => {
+  it("queries the previous Monday through today for Liz with a 25s read-only timeout and does not put unique customers on the chart series", async () => {
     queryReadOnly.mockResolvedValue(LIZ_BY_DAY_FIXTURE);
-    expect(LIZ_BY_DAY_SQL).toContain("metrics.v_csr_calls_daily");
-    expect(LIZ_BY_DAY_SQL).toContain("csr_name = $1");
+    expect(LIZ_BY_DAY_SQL).toContain("metrics.v_csr_calls");
+    expect(LIZ_BY_DAY_SQL).toContain("staff_name = $1");
     const body = await loadLizByDay("2026-12-16");
     expect(body.table).toEqual(LIZ_BY_DAY_FIXTURE);
     expect(body.series).toEqual([
@@ -35,11 +35,11 @@ describe("Liz by day", () => {
       { day: "2026-12-15", outbound: 32, outbound_conversations: 13 },
     ]);
     expect(outboundSeries(LIZ_BY_DAY_FIXTURE)[0]).not.toHaveProperty("unique_customers");
-    expect(queryReadOnly).toHaveBeenCalledWith(LIZ_BY_DAY_SQL, ["Liz Zick", "2026-12-10", "2026-12-16"], 25000);
+    expect(queryReadOnly).toHaveBeenCalledWith(LIZ_BY_DAY_SQL, ["Liz Zick", "2026-12-07", "2026-12-16"], 25000);
   });
 
   it("treats a missing relation as unavailable and hides the table", () => {
-    const missing = Object.assign(new Error('relation "metrics.v_csr_calls_daily" does not exist'), { code: "42P01" });
+    const missing = Object.assign(new Error('relation "metrics.v_csr_calls" does not exist'), { code: "42P01" });
     expect(isMissingRelation(missing)).toBe(true);
     expect(readLizByDayResponse({ available: false, rows: null })).toEqual({ rows: null, stale: false });
     expect(readLizByDayResponse({ available: true, rows: LIZ_BY_DAY_FIXTURE, stale: true })).toEqual({ rows: LIZ_BY_DAY_FIXTURE, stale: true });
