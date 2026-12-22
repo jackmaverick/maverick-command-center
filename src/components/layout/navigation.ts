@@ -72,6 +72,7 @@ export const navigationGroups: NavigationGroup[] = [
       { href: "/direct-mail", label: "Direct Mail" },
       { href: "/meta-ads", label: "Meta Ads" },
       { href: "/campaigns", label: "Campaigns" },
+      { href: "/reviews", label: "Reviews" },
     ],
   },
   {

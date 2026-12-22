@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-const queryReadOnly = vi.hoisted(() => vi.fn(async () => []));
+const queryReadOnly = vi.hoisted(() =>
+  vi.fn(async (..._args: [string?, unknown[]?, number?]) => [] as unknown[]),
+);
 vi.mock("@/lib/db", () => ({ queryReadOnly }));
 
 import { loadMonthly } from "./inbound-sales-monthly-api";
