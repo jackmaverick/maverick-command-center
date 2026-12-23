@@ -413,7 +413,7 @@ export default function SalesPage() {
         ))}
       </div>
       {/* ---- NSLI & True Gross suite (add-only; independent date windows) */}
-      <NsliAnalyticsSuite />
+      <NsliAnalyticsSuite excludeWarranty />
 
       {/* ---- Section 3: Rep Leaderboard Table --------------------------- */}
       <Card className="bg-[#161b22] border-[#30363d] mb-6">

@@ -104,16 +104,16 @@ function KpiSkeleton() {
   return <Skeleton className="h-8 w-28 bg-[#21262d]" />;
 }
 
-export function NsliAnalyticsSuite() {
+export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarranty?: boolean }) {
   const [recordType, setRecordType] = useState("ALL");
   const [stageWindow, setStageWindow] = useState<StageWindow>("matured");
 
   const { data, isLoading, isError, refetch } = useQuery<NsliAnalyticsPayload>({
-    queryKey: ["sales-nsli-analytics", recordType],
+    queryKey: ["sales-nsli-analytics", recordType, excludeWarranty],
     queryFn: async () => {
-      const res = await fetch(
-        `/api/sales/nsli-analytics?record_type=${encodeURIComponent(recordType)}`,
-      );
+      const params = new URLSearchParams({ record_type: recordType });
+      if (excludeWarranty) params.set("exclude_warranty", "true");
+      const res = await fetch(`/api/sales/nsli-analytics?${params.toString()}`);
       if (!res.ok) throw new Error("Failed to fetch NSLI analytics");
       return res.json();
     },

@@ -276,6 +276,7 @@ export async function GET(request: NextRequest) {
         params
       ),
       // Same-month Monthly Close Rate (company-wide, not rep-scoped).
+      // Warranty excluded by standing rule.
       queryReadOnly<SameMonthCloseRow>(
         `WITH bounds AS (
            SELECT $1::date AS month_start, $2::date AS month_end_exclusive
@@ -286,6 +287,7 @@ export async function GET(request: NextRequest) {
            CROSS JOIN bounds b
            WHERE l.created_ct >= b.month_start
              AND l.created_ct < b.month_end_exclusive
+             AND COALESCE(l.record_type_name, '') <> 'Warranty'
          ),
          same_month_sold AS (
            SELECT COUNT(*)::int AS same_month_net_sold
@@ -293,6 +295,7 @@ export async function GET(request: NextRequest) {
            JOIN metrics.v_csr_clean_leads l ON l.job_jnid = s.job_jnid
            CROSS JOIN bounds b
            WHERE NOT COALESCE(s.canceled, false)
+             AND COALESCE(l.record_type_name, '') <> 'Warranty'
              AND l.created_ct >= b.month_start
              AND l.created_ct < b.month_end_exclusive
              AND date_trunc(
@@ -307,18 +310,27 @@ export async function GET(request: NextRequest) {
          CROSS JOIN same_month_sold s`,
         [closeMonth.monthStart, closeMonth.monthEndExclusive]
       ),
+      // Protected & lifetime true-gross close rate — sum across non-Warranty record types
+      // rather than reading the pre-rolled 'ALL' row (which includes Warranty).
       queryReadOnly<ProtectedCloseRow>(
         `SELECT
-           held_n::text,
-           held_sold_n::text,
-           protected_close_rate_pct::text,
-           true_gross_close_rate_pct::text,
-           net_sold_n::text,
-           clean_leads::text
+           SUM(held_n)::text AS held_n,
+           SUM(held_sold_n)::text AS held_sold_n,
+           CASE
+             WHEN SUM(held_n) > 0
+             THEN ROUND(SUM(held_sold_n)::numeric / SUM(held_n) * 100, 1)::text
+             ELSE NULL
+           END AS protected_close_rate_pct,
+           CASE
+             WHEN SUM(clean_leads) > 0
+             THEN ROUND(SUM(net_sold_n)::numeric / SUM(clean_leads) * 100, 1)::text
+             ELSE NULL
+           END AS true_gross_close_rate_pct,
+           SUM(net_sold_n)::text AS net_sold_n,
+           SUM(clean_leads)::text AS clean_leads
          FROM metrics.v_true_close_rate_monthly
-         WHERE record_type = 'ALL'
-           AND month_start = $1::date
-         LIMIT 1`,
+         WHERE record_type NOT IN ('ALL', 'Warranty')
+           AND month_start = $1::date`,
         [closeMonth.monthStart]
       ),
     ]);

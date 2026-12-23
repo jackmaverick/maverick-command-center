@@ -20,22 +20,30 @@ export async function GET(request: NextRequest) {
   try {
     const raw = request.nextUrl.searchParams.get("record_type") ?? "ALL";
     const recordType = raw.trim() || "ALL";
+    const excludeWarranty =
+      request.nextUrl.searchParams.get("exclude_warranty") === "true";
 
     if (recordType.length > 64) {
       return NextResponse.json({ error: "Invalid record_type" }, { status: 400 });
     }
 
     // Allow known types plus any type present in the live view (validated after query).
-    if (!DEFAULT_RECORD_TYPES.has(recordType) && !/^[A-Za-z0-9][A-Za-z0-9 _/-]{0,62}$/.test(recordType)) {
+    if (
+      !DEFAULT_RECORD_TYPES.has(recordType) &&
+      !/^[A-Za-z0-9][A-Za-z0-9 _/-]{0,62}$/.test(recordType)
+    ) {
       return NextResponse.json({ error: "Invalid record_type" }, { status: 400 });
     }
 
-    const cacheKey = `nsli-analytics:${recordType}`;
+    // The raw-view cache key is shared across all record_type requests (see nsli-analytics.ts).
+    // Per-request cache includes excludeWarranty so the aggregated payload is separately cached.
+    const cacheKey = `nsli-analytics:${recordType}:ew=${excludeWarranty}`;
     const payload = await withServerCache(cacheKey, DEFAULT_TTL_MS, () =>
-      getNsliAnalytics(recordType),
+      getNsliAnalytics(recordType, excludeWarranty),
     );
 
-    if (!payload.recordTypes.includes(recordType)) {
+    // Validate that the requested record type is present in the data
+    if (!excludeWarranty && !payload.recordTypes.includes(recordType)) {
       return NextResponse.json(
         { error: "record_type not found", recordTypes: payload.recordTypes },
         { status: 404 },
