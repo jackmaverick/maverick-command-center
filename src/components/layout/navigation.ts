@@ -26,6 +26,7 @@ export const navigationGroups: NavigationGroup[] = [
     tabs: [
       { href: "/", label: "Dashboard" },
       { href: "/weekly-review", label: "Weekly Review" },
+      { href: "/productivity-pack", label: "Productivity Pack" },
     ],
   },
   {
