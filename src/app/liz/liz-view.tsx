@@ -319,13 +319,13 @@ export function LizScorecardView({ weekly, monthly, lizByDay, onRefresh, refresh
             <p className="mt-3 text-[11px] leading-5 text-slate-500">Team measure. Appointments with an approved task scheduled that week, only up to now, whose task is checked off.</p>
           </article>
           <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4">
-            <div className="flex items-center justify-between gap-2"><h3 className="text-sm text-slate-200">Close ratio</h3><Pill tone="teal">Target {model.close.targetPct}%</Pill></div>
+            <div className="flex items-center justify-between gap-2"><h3 className="text-sm text-slate-200">Protected Close Rate (Sold ÷ Held)</h3><Pill tone="teal">Target {model.close.targetPct}%</Pill></div>
             <RatioBody card={model.close} target={model.close.targetPct} />
             <div className="relative mt-3 h-1.5 rounded-full bg-white/10" aria-hidden="true">
               <div className="absolute inset-y-0 left-0 rounded-full bg-teal-300/80" style={{ width: Math.min(model.close.lastPct ?? 0, 100) + "%" }} />
               <div className="absolute inset-y-[-3px] w-0.5 bg-amber-200" style={{ left: model.close.targetPct + "%" }} />
             </div>
-            <p className="mt-3 text-[11px] leading-5 text-slate-500">Team measure. Each job counts once, in the week of its first held appointment, and sold means sold today. Recent weeks are immature and still rise. The mark on the bar is the {model.close.targetPct}% target.</p>
+            <p className="mt-3 text-[11px] leading-5 text-slate-500">Team measure · Protected Close Rate (Sold ÷ Held). Each job counts once, in the week of its first held appointment, and sold means sold today. Distinct from True Gross (Net Sold ÷ Clean Leads) on /sales. Recent weeks are immature and still rise. The mark on the bar is the {model.close.targetPct}% target.</p>
           </article>
           <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4">
             <h3 className="text-sm text-slate-200">Average signed ticket</h3>

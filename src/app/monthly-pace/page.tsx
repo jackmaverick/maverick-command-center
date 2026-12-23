@@ -9,7 +9,7 @@ const KPIS = [
   { id: "leads", title: "Total inbound leads", unit: "CRM jobs created · proxy", icon: Users, wide: true },
   { id: "booked", title: "Booked rate (strict)", unit: "% of jobs created that month", icon: CalendarDays, wide: false },
   { id: "held", title: "Appointment held rate", unit: "% of appointments due", icon: Check, wide: false },
-  { id: "close", title: "Close ratio", unit: "% of held opportunities · target 40% (completed appointments)", icon: Target, wide: false },
+  { id: "close", title: "Protected Close Rate (Sold ÷ Held)", unit: "% of held opportunities · target 40% (completed appointments)", icon: Target, wide: false },
   { id: "ticket", title: "Avg signed sale ticket", unit: "USD per signed sale · off for now", icon: ArrowDownToLine, wide: false },
   { id: "canceled", title: "Canceled sold job rate", unit: "% of signed jobs", icon: ShieldCheck, wide: false },
   { id: "speed", title: "Speed to lead", unit: "seconds · median", icon: Zap, wide: false },

@@ -74,7 +74,7 @@ describe("Liz's scorecard page", () => {
   it("renders team outcomes against the 40% close target, with counts", () => {
     expect(out).toContain("Held rate");
     expect(out).toContain("6 of 8");
-    expect(out).toContain("Close ratio");
+    expect(out).toContain("Protected Close Rate (Sold ÷ Held)");
     expect(out).toContain("Target 40%");
     expect(out).toContain("33.3%");
     expect(out).toContain("6.7 pts under the 40% target");

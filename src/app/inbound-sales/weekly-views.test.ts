@@ -63,7 +63,7 @@ describe("Liz's inbound page", () => {
     expect(out).toContain("Speed to lead");
     expect(out).toContain("59 min");
     expect(out).toContain("13.3 min");
-    for (const gone of ["Total inbound leads", "Appointment held rate", "Close ratio", "Avg signed sale ticket", "Canceled sold job rate", "Speed to appointment", "Weekly CRM creations, day by day", "Lead sources", "Target 40%"]) expect(out).not.toContain(gone);
+    for (const gone of ["Total inbound leads", "Appointment held rate", "Protected Close Rate (Sold ÷ Held)", "Close ratio", "Avg signed sale ticket", "Canceled sold job rate", "Speed to appointment", "Weekly CRM creations, day by day", "Lead sources", "Target 40%"]) expect(out).not.toContain(gone);
   });
   it("Booked shows BOTH the count and the rate, with the inspections vs sales appointments split", () => {
     expect(out).toContain("55.6%"); // Liz booked rate last week
