@@ -23,19 +23,22 @@ export function ConversionFunnel({
   period,
   segment,
   repJnid,
+  excludeWarranty = false,
 }: {
   period: string;
   segment?: string;
   repJnid?: string;
+  excludeWarranty?: boolean;
 }) {
   const queryParams = new URLSearchParams({
     period,
     ...(segment && segment !== "all" && { segment }),
     ...(repJnid && { rep_jnid: repJnid }),
+    ...(excludeWarranty && { exclude_warranty: "true" }),
   });
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ["conversions", period, segment, repJnid],
+    queryKey: ["conversions", period, segment, repJnid, excludeWarranty],
     queryFn: async () => {
       const res = await fetch(`/api/conversions?${queryParams}`);
       if (!res.ok) throw new Error("Failed to fetch conversions");

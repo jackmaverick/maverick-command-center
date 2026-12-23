@@ -1,4 +1,5 @@
 import { queryReadOnly } from "@/lib/db";
+import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
 import { formatDate } from "@/lib/dates";
 import { formatInTimeZone } from "date-fns-tz";
 import {
@@ -249,12 +250,178 @@ function rollupCohort(
   };
 }
 
-async function fetchTrailing90Period(recordType: string): Promise<Trailing90Period> {
-  const typeFilter =
-    recordType === "ALL" ? "" : "AND l.record_type_name = $1";
-  const soldTypeFilter =
-    recordType === "ALL" ? "" : "AND s.record_type_name = $1";
-  const params = recordType === "ALL" ? [] : [recordType];
+// ---------------------------------------------------------------------------
+// In-memory month aggregation helpers (used when excludeWarranty='ALL')
+// ---------------------------------------------------------------------------
+
+function aggregateCohortByMonth(rows: CohortMonthRow[]): CohortMonthRow[] {
+  const byMonth = new Map<string, CohortMonthRow>();
+  for (const row of rows) {
+    if (!byMonth.has(row.month_start)) {
+      byMonth.set(row.month_start, { ...row, record_type: "ALL" });
+    } else {
+      const agg = byMonth.get(row.month_start)!;
+      agg.clean_leads += row.clean_leads;
+      agg.gross_sold_n += row.gross_sold_n;
+      agg.canceled_sold_n += row.canceled_sold_n;
+      agg.net_sold_n += row.net_sold_n;
+      agg.gross_sold_amt += row.gross_sold_amt;
+      agg.canceled_sold_amt += row.canceled_sold_amt;
+      agg.net_sales_amt += row.net_sales_amt;
+      agg.zero_amount_sold_n += row.zero_amount_sold_n;
+      agg.estimates_out_n += row.estimates_out_n;
+      agg.estimate_status_sent_n += row.estimate_status_sent_n;
+      agg.non_zero_sold_n += row.non_zero_sold_n;
+      agg.gross_non_zero_sold_n += row.gross_non_zero_sold_n;
+      agg.has_backfill_flag = agg.has_backfill_flag || row.has_backfill_flag;
+      agg.is_mature = agg.is_mature && row.is_mature;
+      agg.is_current_month = agg.is_current_month || row.is_current_month;
+      agg.nsli = agg.clean_leads > 0 ? round2(agg.net_sales_amt / agg.clean_leads) : null;
+      agg.avg_job_size =
+        agg.non_zero_sold_n > 0 ? round2(agg.net_sales_amt / agg.non_zero_sold_n) : null;
+      agg.avg_gross_job_size =
+        agg.gross_non_zero_sold_n > 0
+          ? round2(agg.gross_sold_amt / agg.gross_non_zero_sold_n)
+          : null;
+    }
+  }
+  return Array.from(byMonth.values()).sort((a, b) => a.month_start.localeCompare(b.month_start));
+}
+
+function aggregatePeriodByMonth(rows: PeriodMonthRow[]): PeriodMonthRow[] {
+  const byMonth = new Map<string, PeriodMonthRow>();
+  for (const row of rows) {
+    if (!byMonth.has(row.month_start)) {
+      byMonth.set(row.month_start, { ...row, record_type: "ALL" });
+    } else {
+      const agg = byMonth.get(row.month_start)!;
+      agg.clean_leads += row.clean_leads;
+      agg.gross_sold_n += row.gross_sold_n;
+      agg.canceled_sold_n += row.canceled_sold_n;
+      agg.net_sold_n += row.net_sold_n;
+      agg.gross_sold_amt += row.gross_sold_amt;
+      agg.canceled_sold_amt += row.canceled_sold_amt;
+      agg.net_sales_amt += row.net_sales_amt;
+      agg.zero_amount_sold_n += row.zero_amount_sold_n;
+      agg.estimates_out_n += row.estimates_out_n;
+      agg.estimate_status_sent_n += row.estimate_status_sent_n;
+      agg.non_zero_sold_n += row.non_zero_sold_n;
+      agg.has_backfill_flag = agg.has_backfill_flag || row.has_backfill_flag;
+      agg.is_current_month = agg.is_current_month || row.is_current_month;
+      agg.nsli = agg.has_backfill_flag
+        ? null
+        : agg.clean_leads > 0
+          ? round2(agg.net_sales_amt / agg.clean_leads)
+          : null;
+      agg.avg_job_size =
+        agg.non_zero_sold_n > 0 ? round2(agg.net_sales_amt / agg.non_zero_sold_n) : null;
+    }
+  }
+  return Array.from(byMonth.values()).sort((a, b) => a.month_start.localeCompare(b.month_start));
+}
+
+function aggregateCloseByMonth(rows: CloseRateMonthRow[]): CloseRateMonthRow[] {
+  const byMonth = new Map<string, CloseRateMonthRow>();
+  for (const row of rows) {
+    if (!byMonth.has(row.month_start)) {
+      byMonth.set(row.month_start, { ...row, record_type: "ALL" });
+    } else {
+      const agg = byMonth.get(row.month_start)!;
+      agg.clean_leads += row.clean_leads;
+      agg.gross_sold_n += row.gross_sold_n;
+      agg.canceled_sold_n += row.canceled_sold_n;
+      agg.net_sold_n += row.net_sold_n;
+      agg.held_n += row.held_n;
+      agg.held_sold_n += row.held_sold_n;
+      agg.estimates_out_n += row.estimates_out_n;
+      agg.non_zero_sold_n += row.non_zero_sold_n;
+      agg.has_backfill_flag = agg.has_backfill_flag || row.has_backfill_flag;
+      agg.is_mature = agg.is_mature && row.is_mature;
+      agg.is_current_month = agg.is_current_month || row.is_current_month;
+      agg.true_gross_close_rate_pct = ratePct(agg.net_sold_n, agg.clean_leads);
+      agg.gross_sold_close_rate_pct = ratePct(agg.gross_sold_n, agg.clean_leads);
+      agg.protected_close_rate_pct = ratePct(agg.held_sold_n, agg.held_n);
+      // avg_job_size not computable without net_sales_amt in close rows; leave from first row
+    }
+  }
+  return Array.from(byMonth.values()).sort((a, b) => a.month_start.localeCompare(b.month_start));
+}
+
+// ---------------------------------------------------------------------------
+// Cache raw view data (all record types) to avoid repeated heavy scans.
+// Queries run SEQUENTIALLY to prevent simultaneous CPU pressure on the DB.
+// ---------------------------------------------------------------------------
+
+type RawNsliViews = {
+  cohortRaw: DbCohortRow[];
+  periodRaw: DbPeriodRow[];
+  closeRaw: DbCloseRow[];
+};
+
+const RAW_VIEWS_CACHE_KEY = "nsli-analytics:raw-views";
+
+async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
+  const TIMEOUT = 50_000;
+
+  // Sequential — avoids simultaneous heavy view scans that cause statement_timeout
+  const cohortRaw = await queryReadOnly<DbCohortRow>(
+    `SELECT
+       month_start, month_label, record_type,
+       clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
+       gross_sold_amt, canceled_sold_amt, net_sales_amt, nsli,
+       zero_amount_sold_n, has_backfill_flag, is_mature, is_current_month,
+       estimates_out_n, estimate_status_sent_n, non_zero_sold_n,
+       avg_job_size, gross_non_zero_sold_n, avg_gross_job_size
+     FROM metrics.v_nsli_cohort_monthly
+     ORDER BY month_start, record_type`,
+    [],
+    TIMEOUT,
+  );
+
+  const periodRaw = await queryReadOnly<DbPeriodRow>(
+    `SELECT
+       month_start, month_label, record_type,
+       clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
+       gross_sold_amt, canceled_sold_amt, net_sales_amt, nsli,
+       zero_amount_sold_n, has_backfill_flag, is_current_month,
+       estimates_out_n, estimate_status_sent_n, non_zero_sold_n, avg_job_size
+     FROM metrics.v_nsli_period_monthly
+     ORDER BY month_start, record_type`,
+    [],
+    TIMEOUT,
+  );
+
+  const closeRaw = await queryReadOnly<DbCloseRow>(
+    `SELECT
+       month_start, month_label, record_type,
+       clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
+       true_gross_close_rate_pct, gross_sold_close_rate_pct,
+       true_gross_target_low_pct, true_gross_target_high_pct,
+       held_n, held_sold_n, protected_close_rate_pct, protected_target_pct,
+       has_backfill_flag, is_mature, is_current_month,
+       estimates_out_n, non_zero_sold_n, avg_job_size
+     FROM metrics.v_true_close_rate_monthly
+     ORDER BY month_start, record_type`,
+    [],
+    TIMEOUT,
+  );
+
+  return { cohortRaw, periodRaw, closeRaw };
+}
+
+async function fetchTrailing90Period(recordType: string, excludeWarranty = false): Promise<Trailing90Period> {
+  const isAll = recordType === "ALL";
+  const typeFilter = isAll ? "" : "AND l.record_type_name = $1";
+  const soldTypeFilter = isAll ? "" : "AND s.record_type_name = $1";
+  const warrantyFilter =
+    excludeWarranty && isAll
+      ? "AND COALESCE(l.record_type_name, '') <> 'Warranty'"
+      : "";
+  const soldWarrantyFilter =
+    excludeWarranty && isAll
+      ? "AND COALESCE(s.record_type_name, '') <> 'Warranty'"
+      : "";
+  const params = isAll ? [] : [recordType];
 
   const rows = await queryReadOnly<{
     start_ct: Date | string;
@@ -278,6 +445,7 @@ async function fetchTrailing90Period(recordType: string): Promise<Trailing90Peri
       WHERE l.created_ct >= b.start_ct
         AND l.created_ct <= b.end_ct
         ${typeFilter}
+        ${warrantyFilter}
     ),
     sold AS (
       SELECT
@@ -291,6 +459,7 @@ async function fetchTrailing90Period(recordType: string): Promise<Trailing90Peri
       WHERE (s.sold_at AT TIME ZONE 'America/Chicago')::date >= b.start_ct
         AND (s.sold_at AT TIME ZONE 'America/Chicago')::date <= b.end_ct
         ${soldTypeFilter}
+        ${soldWarrantyFilter}
     )
     SELECT
       b.start_ct,
@@ -330,75 +499,54 @@ async function fetchTrailing90Period(recordType: string): Promise<Trailing90Peri
   };
 }
 
-export async function getNsliAnalytics(recordType = "ALL"): Promise<NsliAnalyticsPayload> {
+export async function getNsliAnalytics(
+  recordType = "ALL",
+  excludeWarranty = false,
+): Promise<NsliAnalyticsPayload> {
   const asOfDate = formatInTimeZone(new Date(), NSLI_TIME_ZONE, "yyyy-MM-dd");
   const yearStart = `${asOfDate.slice(0, 4)}-01-01`;
 
-  const [cohortRaw, periodRaw, closeRaw, typeRows, trailing90Period] = await Promise.all([
-    queryReadOnly<DbCohortRow>(
-      `
-      SELECT
-        month_start, month_label, record_type,
-        clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
-        gross_sold_amt, canceled_sold_amt, net_sales_amt, nsli,
-        zero_amount_sold_n, has_backfill_flag, is_mature, is_current_month,
-        estimates_out_n, estimate_status_sent_n, non_zero_sold_n,
-        avg_job_size, gross_non_zero_sold_n, avg_gross_job_size
-      FROM metrics.v_nsli_cohort_monthly
-      WHERE record_type = $1
-      ORDER BY month_start
-      `,
-      [recordType],
-    ),
-    queryReadOnly<DbPeriodRow>(
-      `
-      SELECT
-        month_start, month_label, record_type,
-        clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
-        gross_sold_amt, canceled_sold_amt, net_sales_amt, nsli,
-        zero_amount_sold_n, has_backfill_flag, is_current_month,
-        estimates_out_n, estimate_status_sent_n, non_zero_sold_n, avg_job_size
-      FROM metrics.v_nsli_period_monthly
-      WHERE record_type = $1
-      ORDER BY month_start
-      `,
-      [recordType],
-    ),
-    queryReadOnly<DbCloseRow>(
-      `
-      SELECT
-        month_start, month_label, record_type,
-        clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
-        true_gross_close_rate_pct, gross_sold_close_rate_pct,
-        true_gross_target_low_pct, true_gross_target_high_pct,
-        held_n, held_sold_n, protected_close_rate_pct, protected_target_pct,
-        has_backfill_flag, is_mature, is_current_month,
-        estimates_out_n, non_zero_sold_n, avg_job_size
-      FROM metrics.v_true_close_rate_monthly
-      WHERE record_type = $1
-      ORDER BY month_start
-      `,
-      [recordType],
-    ),
-    queryReadOnly<{ record_type: string }>(
-      `
-      SELECT record_type
-      FROM (
-        SELECT DISTINCT record_type
-        FROM metrics.v_nsli_cohort_monthly
-      ) t
-      ORDER BY
-        CASE WHEN record_type = 'ALL' THEN 0 ELSE 1 END,
-        record_type
-      `,
-    ),
-    fetchTrailing90Period(recordType),
+  // Fetch all-types raw views from cache (sequential on cold) + trailing90 in parallel.
+  const [{ cohortRaw, periodRaw, closeRaw }, trailing90Period] = await Promise.all([
+    withServerCache(RAW_VIEWS_CACHE_KEY, DEFAULT_TTL_MS, fetchAllNsliViewsRaw),
+    fetchTrailing90Period(recordType, excludeWarranty),
   ]);
 
-  const cohortMonthly = cohortRaw.map(mapCohort);
-  const periodMonthly = periodRaw.map(mapPeriod);
-  const closeRateMonthly = closeRaw.map(mapClose);
-  const recordTypes = typeRows.map((r) => r.record_type);
+  // Determine filter logic
+  const isAllExcludeWarranty = recordType === "ALL" && excludeWarranty;
+
+  const cohortFiltered = isAllExcludeWarranty
+    ? cohortRaw.filter((r) => r.record_type !== "ALL" && r.record_type !== "Warranty")
+    : cohortRaw.filter((r) => r.record_type === recordType);
+
+  const periodFiltered = isAllExcludeWarranty
+    ? periodRaw.filter((r) => r.record_type !== "ALL" && r.record_type !== "Warranty")
+    : periodRaw.filter((r) => r.record_type === recordType);
+
+  const closeFiltered = isAllExcludeWarranty
+    ? closeRaw.filter((r) => r.record_type !== "ALL" && r.record_type !== "Warranty")
+    : closeRaw.filter((r) => r.record_type === recordType);
+
+  const cohortMapped = cohortFiltered.map(mapCohort);
+  const periodMapped = periodFiltered.map(mapPeriod);
+  const closeMapped = closeFiltered.map(mapClose);
+
+  // For the exclude-warranty ALL case, aggregate individual type rows per month
+  const cohortMonthly = isAllExcludeWarranty
+    ? aggregateCohortByMonth(cohortMapped)
+    : cohortMapped;
+  const periodMonthly = isAllExcludeWarranty
+    ? aggregatePeriodByMonth(periodMapped)
+    : periodMapped;
+  const closeRateMonthly = isAllExcludeWarranty
+    ? aggregateCloseByMonth(closeMapped)
+    : closeMapped;
+
+  // Derive available record types from cached data; exclude Warranty when requested.
+  const rawTypes = Array.from(new Set(cohortRaw.map((r) => r.record_type)));
+  const recordTypes = rawTypes
+    .filter((t) => !excludeWarranty || t !== "Warranty")
+    .sort((a, b) => (a === "ALL" ? -1 : b === "ALL" ? 1 : a.localeCompare(b)));
 
   const matured = rollupCohort(cohortMonthly, closeRateMonthly, {
     windowKey: "matured",

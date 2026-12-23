@@ -9,16 +9,21 @@ import {
   SIGNED_ESTIMATE_WHERE_SQL,
   resolveCloseRateMonth,
 } from "@/lib/sales-period";
+import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
+/** Warranty is excluded from /sales by standing rule. */
 const VALID_SEGMENTS: Segment[] = [
   "real_estate",
   "retail",
   "insurance",
   "repairs",
-  "warranty",
 ];
+
+/** Added to every query that touches v_jobs_clean to exclude Warranty. */
+const EXCLUDE_WARRANTY_SQL = `j.record_type_name <> 'Warranty'`;
 
 /** Production/field — not a sales rep. Excluded from rep-level /sales metrics only. */
 const EXCLUDED_REP_NAMES_SQL = `LOWER(BTRIM(COALESCE(sales_job.sales_rep_name, ''))) <> 'jose franco'`;
@@ -142,9 +147,11 @@ export async function GET(request: NextRequest) {
 
     const range = getDateRange(period);
     const closeMonth = resolveCloseRateMonth(period);
+    const cacheKey = `sales:${period}:${segment ?? ""}:${repJnid ?? ""}:${trade}`;
 
     // Jobs enter the period when they have a signed estimate in-window
     // (accrual / contract-signed basis), not by job created_at or invoice date.
+    // Warranty is excluded from /sales by Jack's standing rule.
     const jobPeriodConditions = [
       `EXISTS (
          SELECT 1
@@ -155,6 +162,7 @@ export async function GET(request: NextRequest) {
            AND ${SIGNED_ESTIMATE_AT_SQL} < $2::timestamptz
        )`,
       EXCLUDED_REP_NAMES_SQL,
+      EXCLUDE_WARRANTY_SQL,
     ];
     const params: unknown[] = [
       range.start.toISOString(),
@@ -192,11 +200,9 @@ export async function GET(request: NextRequest) {
       range.end.toISOString(),
     ];
     let sIdx = 3;
-    let signedJobJoin = "";
-    if (segment || trade !== "all") {
-      signedJobJoin =
-        "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
-    }
+    // Always join v_jobs_clean so we can apply the Warranty exclusion.
+    let signedJobJoin = "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
+    signedWhereParts.push(EXCLUDE_WARRANTY_SQL);
     if (segment) {
       signedWhereParts.push(segmentWhereClause(sIdx));
       signedQueryParams.push(segment);
@@ -210,14 +216,11 @@ export async function GET(request: NextRequest) {
       sIdx++;
     }
     if (tradeFilter) {
-      if (!signedJobJoin) {
-        signedJobJoin =
-          "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
-      }
       signedWhereParts.push(tradeFilter.replace(/^AND /, ""));
     }
     const signedWhere = signedWhereParts.join(" AND ");
 
+    const payload = await withServerCache(cacheKey, DEFAULT_TTL_MS, async () => {
     const [
       coreRows,
       signedRows,
@@ -273,6 +276,7 @@ export async function GET(request: NextRequest) {
         params
       ),
       // Same-month Monthly Close Rate (company-wide, not rep-scoped).
+      // Warranty excluded by standing rule.
       queryReadOnly<SameMonthCloseRow>(
         `WITH bounds AS (
            SELECT $1::date AS month_start, $2::date AS month_end_exclusive
@@ -283,6 +287,7 @@ export async function GET(request: NextRequest) {
            CROSS JOIN bounds b
            WHERE l.created_ct >= b.month_start
              AND l.created_ct < b.month_end_exclusive
+             AND COALESCE(l.record_type_name, '') <> 'Warranty'
          ),
          same_month_sold AS (
            SELECT COUNT(*)::int AS same_month_net_sold
@@ -290,6 +295,7 @@ export async function GET(request: NextRequest) {
            JOIN metrics.v_csr_clean_leads l ON l.job_jnid = s.job_jnid
            CROSS JOIN bounds b
            WHERE NOT COALESCE(s.canceled, false)
+             AND COALESCE(l.record_type_name, '') <> 'Warranty'
              AND l.created_ct >= b.month_start
              AND l.created_ct < b.month_end_exclusive
              AND date_trunc(
@@ -304,18 +310,27 @@ export async function GET(request: NextRequest) {
          CROSS JOIN same_month_sold s`,
         [closeMonth.monthStart, closeMonth.monthEndExclusive]
       ),
+      // Protected & lifetime true-gross close rate — sum across non-Warranty record types
+      // rather than reading the pre-rolled 'ALL' row (which includes Warranty).
       queryReadOnly<ProtectedCloseRow>(
         `SELECT
-           held_n::text,
-           held_sold_n::text,
-           protected_close_rate_pct::text,
-           true_gross_close_rate_pct::text,
-           net_sold_n::text,
-           clean_leads::text
+           SUM(held_n)::text AS held_n,
+           SUM(held_sold_n)::text AS held_sold_n,
+           CASE
+             WHEN SUM(held_n) > 0
+             THEN ROUND(SUM(held_sold_n)::numeric / SUM(held_n) * 100, 1)::text
+             ELSE NULL
+           END AS protected_close_rate_pct,
+           CASE
+             WHEN SUM(clean_leads) > 0
+             THEN ROUND(SUM(net_sold_n)::numeric / SUM(clean_leads) * 100, 1)::text
+             ELSE NULL
+           END AS true_gross_close_rate_pct,
+           SUM(net_sold_n)::text AS net_sold_n,
+           SUM(clean_leads)::text AS clean_leads
          FROM metrics.v_true_close_rate_monthly
-         WHERE record_type = 'ALL'
-           AND month_start = $1::date
-         LIMIT 1`,
+         WHERE record_type NOT IN ('ALL', 'Warranty')
+           AND month_start = $1::date`,
         [closeMonth.monthStart]
       ),
     ]);
@@ -428,8 +443,7 @@ export async function GET(request: NextRequest) {
     const lifetimeCleanLeads =
       parseInt(protectedRow?.clean_leads ?? "0", 10) || 0;
 
-    return NextResponse.json(
-      {
+      return {
         period: {
           key: period,
           label: range.label,
@@ -480,13 +494,12 @@ export async function GET(request: NextRequest) {
           excludedReps: ["Jose Franco"],
         },
         reps,
-      },
-      {
-        headers: {
-          "Cache-Control": "private, no-store",
-        },
-      }
-    );
+      };
+    }); // end withServerCache
+
+    return NextResponse.json(payload, {
+      headers: { "Cache-Control": "private, s-maxage=300, stale-while-revalidate=60" },
+    });
   } catch (error) {
     console.error("Sales API error:", error);
     return NextResponse.json({ error: String(error) }, { status: 500 });

@@ -1,7 +1,7 @@
 import { Pool } from "pg";
 
 /** Default statement timeout for queryReadOnly (ms). */
-export const QUERY_READ_ONLY_TIMEOUT_MS = 25000;
+export const QUERY_READ_ONLY_TIMEOUT_MS = 50000;
 /** Pool client timeout (ms). Must stay at or above QUERY_READ_ONLY_TIMEOUT_MS. */
 export const POOL_QUERY_TIMEOUT_MS = 30000;
 /** Pool session statement_timeout (ms), same ceiling as POOL_QUERY_TIMEOUT_MS. */

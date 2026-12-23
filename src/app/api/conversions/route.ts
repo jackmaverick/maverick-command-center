@@ -4,6 +4,10 @@ import { type PeriodKey, getDateRange, isValidPeriodKey, toUnixSeconds } from "@
 import { segmentWhereClause } from "@/lib/segment";
 import { STATUS_CONVERSIONS } from "@/lib/constants";
 import type { Segment } from "@/lib/constants";
+import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const VALID_SEGMENTS: Segment[] = ["real_estate", "retail", "insurance", "repairs", "warranty"];
 
@@ -11,7 +15,8 @@ function buildJobFilter(
   startUnix: number,
   endUnix: number,
   segment: Segment | null,
-  repJnid: string | null
+  repJnid: string | null,
+  excludeWarranty = false,
 ): { where: string; params: unknown[]; nextIdx: number } {
   const conditions: string[] = [];
   const params: unknown[] = [];
@@ -27,6 +32,10 @@ function buildJobFilter(
 
   conditions.push("j.is_active = true");
   conditions.push("j.is_archived = false");
+
+  if (excludeWarranty) {
+    conditions.push(`j.record_type_name <> 'Warranty'`);
+  }
 
   if (segment) {
     conditions.push(segmentWhereClause(idx));
@@ -69,6 +78,7 @@ export async function GET(request: NextRequest) {
     const segmentParam = searchParams.get("segment") as Segment | null;
     const segment = segmentParam && VALID_SEGMENTS.includes(segmentParam) ? segmentParam : null;
     const repJnid = searchParams.get("rep_jnid") || null;
+    const excludeWarranty = searchParams.get("exclude_warranty") === "true";
 
     if (!isValidPeriodKey(period)) {
       return NextResponse.json({ error: "Invalid period" }, { status: 400 });
@@ -77,8 +87,10 @@ export async function GET(request: NextRequest) {
     const range = getDateRange(period);
     const startUnix = toUnixSeconds(range.start);
     const endUnix = toUnixSeconds(range.end);
-    const baseFilter = buildJobFilter(startUnix, endUnix, segment, repJnid);
+    const cacheKey = `conversions:${period}:${segment ?? ""}:${repJnid ?? ""}:${excludeWarranty}`;
+    const baseFilter = buildJobFilter(startUnix, endUnix, segment, repJnid, excludeWarranty);
 
+    const payload = await withServerCache(cacheKey, DEFAULT_TTL_MS, async () => {
     const conversions = [];
 
     for (const conv of STATUS_CONVERSIONS) {
@@ -173,17 +185,22 @@ export async function GET(request: NextRequest) {
       [...baseFilter.params, recordTypeChangePattern(), range.start, range.end, ["Retail", "Insurance", "Repairs", "Warranty", "Maintenance Plan"]]
     );
 
-    return NextResponse.json({
-      period: { key: period, label: range.label, start: range.start.toISOString(), end: range.end.toISOString() },
-      segment: segment || "all",
-      rep_jnid: repJnid || null,
-      conversions,
-      recordTypeChanges: recordTypeChangeRows.map((row) => ({
-        fromType: row.from_type,
-        toType: row.to_type,
-        changedJobs: parseInt(row.changed_jobs, 10),
-      })),
-      note: "Current segment/revenue rollups use the job's current record type. Movement metrics use distinct jobs from JobNimbus activity history so a job is not counted twice in the same transition.",
+      return {
+        period: { key: period, label: range.label, start: range.start.toISOString(), end: range.end.toISOString() },
+        segment: segment || "all",
+        rep_jnid: repJnid || null,
+        conversions,
+        recordTypeChanges: recordTypeChangeRows.map((row) => ({
+          fromType: row.from_type,
+          toType: row.to_type,
+          changedJobs: parseInt(row.changed_jobs, 10),
+        })),
+        note: "Current segment/revenue rollups use the job's current record type. Movement metrics use distinct jobs from JobNimbus activity history so a job is not counted twice in the same transition.",
+      };
+    }); // end withServerCache
+
+    return NextResponse.json(payload, {
+      headers: { "Cache-Control": "private, s-maxage=300, stale-while-revalidate=60" },
     });
   } catch (error) {
     console.error("Conversions API error:", error);
