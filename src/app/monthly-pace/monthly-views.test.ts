@@ -71,7 +71,7 @@ describe("monthly pace views render", () => {
   it("page has the seven KPIs, the toggles, and none of the removed sections", () => {
     const out = html(createElement(MonthlyPacePage));
     expect(out).toContain("Monthly Pace");
-    for (const k of ["Total inbound leads", "Booked rate (strict)", "Appointment held rate", "Close ratio", "Avg signed sale ticket", "Canceled sold job rate", "Speed to lead"]) expect(out).toContain(k);
+    for (const k of ["Total inbound leads", "Booked rate (strict)", "Appointment held rate", "Protected Close Rate (Sold ÷ Held)", "Avg signed sale ticket", "Canceled sold job rate", "Speed to lead"]) expect(out).toContain(k);
     expect(out).toContain("This month");
     expect(out).toContain("Last month");
     for (const gone of ["Reporting schedule", "Before this becomes a scorecard", "Channel coverage", "Year-to-date"]) expect(out).not.toContain(gone);

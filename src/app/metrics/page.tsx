@@ -349,7 +349,7 @@ export default function MetricsPage() {
                 label="Appointment set (broad) → sold"
                 value={formatRate(data.funnel.appointmentToSold.percent)}
                 sampleSize={data.funnel.appointmentToSold.sampleSize}
-                detail={`${data.funnel.appointmentToSold.count} sold`}
+                detail={`${data.funnel.appointmentToSold.count} sold · not Protected (Sold ÷ Held) or True Gross (Net Sold ÷ Clean Leads)`}
               />
               <MetricCard
                 label="Insurance sold"

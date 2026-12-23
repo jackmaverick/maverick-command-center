@@ -143,10 +143,13 @@ interface SalesData {
   summary: {
     totalRevenue: number;
     avgCloseRate: number;
-    avgCycleTimeDays: number;
+    avgCycleTimeDays: number | null;
     activeReps: number;
     totalJobs: number;
     totalWon: number;
+    monthlyCloseRate?: number;
+    monthlyCloseRateMonth?: string;
+    monthlyCloseSample?: { cleanLeads: number; sameMonthNetSold: number };
   };
 }
 
@@ -395,9 +398,9 @@ export default function PipelinePage() {
           <CardHeader className="pb-2">
             <InfoTooltip 
               label="Monthly Close Rate" 
-              explanation={`Won jobs / total jobs created this month. Uses same definition as Sales page. Won statuses include Sold Job, Production, Invoicing, and Completed stages.${tradeFilter !== "all" ? ` Currently filtered to ${tradeFilterOptions.find(opt => opt.value === tradeFilter)?.label} jobs.` : ''}`}
+              explanation={`Same-month True Gross from the Sales API: (net sold in the month whose lead was also created that month) ÷ clean leads created that month (v_csr_clean_leads + v_csr_sold_jobs). Matches the Sales page Monthly Close Rate card. Distinct from Protected (Sold÷Held) and lifetime True Gross.${tradeFilter !== "all" ? ` Note: this company-wide rate is not re-filtered by ${tradeFilterOptions.find(opt => opt.value === tradeFilter)?.label}.` : ""}`}
             >
-              <CardTitle className="text-xs text-[#8b949e]">Monthly Close Rate{tradeFilterLabel}</CardTitle>
+              <CardTitle className="text-xs text-[#8b949e]">Monthly Close Rate</CardTitle>
             </InfoTooltip>
           </CardHeader>
           <CardContent>
@@ -406,9 +409,13 @@ export default function PipelinePage() {
             ) : (
               <div>
                 <p className="text-2xl font-bold text-[#d29922]">{formatPercent(salesData?.summary.avgCloseRate ?? 0)}</p>
-                {salesData && salesData.summary.totalJobs > 0 && (
+                {salesData?.summary?.monthlyCloseSample && (
                   <p className="text-xs text-[#8b949e]">
-                    {salesData.summary.totalWon}/{salesData.summary.totalJobs}{tradeFilterLabel}
+                    {salesData.summary.monthlyCloseSample.sameMonthNetSold}/
+                    {salesData.summary.monthlyCloseSample.cleanLeads}
+                    {salesData.summary.monthlyCloseRateMonth
+                      ? ` · ${salesData.summary.monthlyCloseRateMonth}`
+                      : ""}
                   </p>
                 )}
               </div>

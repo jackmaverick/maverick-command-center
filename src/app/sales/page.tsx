@@ -32,6 +32,7 @@ import {
 import { PeriodSelector } from "@/components/layout/period-selector";
 import { ConversionFunnel } from "@/components/ConversionFunnel";
 import { InfoTooltip } from "@/components/InfoTooltip";
+import { NsliAnalyticsSuite } from "@/components/sales/NsliAnalyticsSuite";
 import { formatCurrency, formatPercent } from "@/lib/dates";
 import { SEGMENTS, CHART_COLORS } from "@/lib/constants";
 import type { Segment } from "@/lib/constants";
@@ -43,15 +44,37 @@ interface SalesPeriod {
   label: string;
   start: string;
   end: string;
+  timeZone?: string;
+  basis?: string;
+  basisNote?: string;
 }
 
 interface SalesSummary {
+  totalEstimatesSignedCount: number;
+  totalEstimatesSignedTotal: number;
+  /** Alias of estimates-signed $ for older clients. */
   totalRevenue: number;
+  monthlyCloseRate: number;
+  monthlyCloseRateMonth: string;
+  monthlyCloseRateMonthStart: string;
+  monthlyCloseSample: { cleanLeads: number; sameMonthNetSold: number };
+  protectedCloseRate: number;
+  protectedCloseSample: { heldN: number; heldSoldN: number };
+  lifetimeTrueGrossCloseRate: number | null;
+  lifetimeTrueGrossSample: { cleanLeads: number; netSold: number };
+  trueGrossTargetLowPct: number;
+  trueGrossTargetHighPct: number;
+  protectedTargetPct: number;
+  /** Same-month Monthly Close Rate (alias for /pipeline). */
   avgCloseRate: number;
-  avgCycleTimeDays: number;
+  avgCycleTimeDays: number | null;
+  cycleSampleN: number;
+  cycleBasis: string;
   activeReps: number;
   totalJobs: number;
   totalWon: number;
+  totalLost: number;
+  excludedReps?: string[];
 }
 
 interface StatusConversion {
@@ -81,8 +104,13 @@ interface RepData {
   wonJobs: number;
   lostJobs: number;
   closeRate: number;
-  avgCycleDays: number;
+  /** null when the rep has no valid closed/signed cycle samples in period. */
+  avgCycleDays: number | null;
+  cycleSampleN: number;
+  /** Signed-estimate $ (kept as `revenue` for sort/compat). */
   revenue: number;
+  estimatesSignedCount: number;
+  estimatesSignedTotal: number;
   segmentCloseRates: Record<string, number>;
   statusConversions: StatusConversion[];
   followUpMetrics: FollowUpMetrics;
@@ -105,6 +133,10 @@ type SortField =
   | "revenue"
   | "avgCycleDays";
 
+function formatCycleDays(days: number | null | undefined): string {
+  if (days == null || Number.isNaN(days)) return "—";
+  return `${days}d`;
+}
 /* -- Helpers -------------------------------------------------------------- */
 
 function CustomTooltip({
@@ -160,7 +192,7 @@ export default function SalesPage() {
     },
   });
 
-  // Sorted reps
+  // Sorted reps (null cycle days sort last)
   const sortedReps = useMemo(() => {
     if (!data?.reps) return [];
     const reps = [...data.reps];
@@ -172,9 +204,12 @@ export default function SalesPage() {
           ? aVal.localeCompare(bVal)
           : bVal.localeCompare(aVal);
       }
-      return sortAsc
-        ? (aVal as number) - (bVal as number)
-        : (bVal as number) - (aVal as number);
+      const aNum = aVal == null ? null : (aVal as number);
+      const bNum = bVal == null ? null : (bVal as number);
+      if (aNum == null && bNum == null) return 0;
+      if (aNum == null) return 1;
+      if (bNum == null) return -1;
+      return sortAsc ? aNum - bNum : bNum - aNum;
     });
     return reps;
   }, [data, sortField, sortAsc]);
@@ -226,9 +261,14 @@ export default function SalesPage() {
             Sales Performance
           </h1>
           <p className="text-sm text-[#8b949e]">
-            Per-rep metrics -- close rates, revenue, cycle times, and follow-up
-            patterns across all segments.
+            Per-rep metrics — estimates signed, monthly close rate, cycle times,
+            and follow-up patterns. Jose Franco excluded from rep rollups.
           </p>
+          {data?.period?.basisNote && (
+            <p className="text-[11px] text-[#6e7681] mt-1 max-w-xl">
+              {data.period.basisNote}
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-3">
           <Select value={segment} onValueChange={setSegment}>
@@ -260,27 +300,64 @@ export default function SalesPage() {
       </div>
 
       {/* ---- Section 2: Summary KPIs ------------------------------------ */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4 mb-8">
         {[
           {
-            label: "Total Revenue",
-            explanation: "Sum of invoice amounts on each rep's jobs in this period (accrual basis — invoice date, not payment received)",
-            value: data ? formatCurrency(data.summary.totalRevenue) : null,
+            label: "Total Estimates Signed",
+            explanation: data
+              ? `Count and $ of Approved/Invoiced estimates signed in ${data.period.label} (America/Chicago). Timestamp = COALESCE(date_signed, jn_date_status_change). Not invoice/cash revenue.`
+              : "Count and $ of Approved/Invoiced estimates signed in the selected period (estimate-signed accrual).",
+            value: data
+              ? formatCurrency(data.summary.totalEstimatesSignedTotal)
+              : null,
+            detail: data
+              ? `${data.summary.totalEstimatesSignedCount} signed · n=${data.summary.totalEstimatesSignedCount}`
+              : null,
           },
           {
-            label: "Avg Close Rate",
-            explanation: "Average close rate across all active reps using the canonical clean sold mapping. Insurance begins at Deductible Collected; pre-sold statuses are excluded.",
-            value: data ? formatPercent(data.summary.avgCloseRate) : null,
+            label: "Monthly Close Rate",
+            explanation: data
+              ? `Same-month True Gross for ${data.summary.monthlyCloseRateMonth}: (net sold in month whose lead was also created in that month) ÷ clean leads created in that month. From v_csr_clean_leads + v_csr_sold_jobs. n=${data.summary.monthlyCloseSample.sameMonthNetSold}/${data.summary.monthlyCloseSample.cleanLeads}. Target ${data.summary.trueGrossTargetLowPct}–${data.summary.trueGrossTargetHighPct}%. Lifetime True Gross (${data.summary.lifetimeTrueGrossCloseRate != null ? formatPercent(data.summary.lifetimeTrueGrossCloseRate) : "—"}; n=${data.summary.lifetimeTrueGrossSample.netSold}/${data.summary.lifetimeTrueGrossSample.cleanLeads}) is secondary.`
+              : "Same-month net sold ÷ clean leads created in the close-rate month.",
+            value: data ? formatPercent(data.summary.monthlyCloseRate) : null,
+            detail: data
+              ? `${data.summary.monthlyCloseRateMonth} · n=${data.summary.monthlyCloseSample.sameMonthNetSold}/${data.summary.monthlyCloseSample.cleanLeads}`
+              : null,
+          },
+          {
+            label: "Protected Close Rate",
+            explanation: data
+              ? `Sold ÷ Held for ${data.summary.monthlyCloseRateMonth} from v_true_close_rate_monthly. Target ${data.summary.protectedTargetPct}%. n=${data.summary.protectedCloseSample.heldSoldN}/${data.summary.protectedCloseSample.heldN}.`
+              : "Sold ÷ Held (Protected) for the close-rate month.",
+            value: data ? formatPercent(data.summary.protectedCloseRate) : null,
+            detail: data
+              ? `n=${data.summary.protectedCloseSample.heldSoldN}/${data.summary.protectedCloseSample.heldN} · target ${data.summary.protectedTargetPct}%`
+              : null,
           },
           {
             label: "Avg Cycle Time",
-            explanation: "Average days from job creation to Sold Job status across all reps (requires status history tracking)",
-            value: data ? `${data.summary.avgCycleTimeDays} days` : null,
+            explanation: data
+              ? `${data.summary.cycleBasis} Period: ${data.period.label}. Sample n=${data.summary.cycleSampleN}.`
+              : "Average days from job created_at to sold_at (else first signed estimate). Negatives and ≥365-day outliers excluded.",
+            value: data
+              ? data.summary.avgCycleTimeDays != null
+                ? `${data.summary.avgCycleTimeDays} days`
+                : "—"
+              : null,
+            detail: data
+              ? data.summary.cycleSampleN > 0
+                ? `n=${data.summary.cycleSampleN} · created→sold/signed`
+                : "No closed/signed jobs in period"
+              : null,
           },
           {
             label: "Active Reps",
-            explanation: "Number of sales reps with at least one job assigned during this period",
+            explanation:
+              "Sales reps with at least one signed estimate or sold job in this period. Jose Franco (production/field) excluded from rep-level metrics.",
             value: data ? String(data.summary.activeReps) : null,
+            detail: data?.summary.excludedReps?.length
+              ? `Excludes ${data.summary.excludedReps.join(", ")}`
+              : null,
           },
         ].map((kpi) => (
           <Card key={kpi.label} className="bg-[#161b22] border-[#30363d]">
@@ -290,15 +367,22 @@ export default function SalesPage() {
               </InfoTooltip>
             </CardHeader>
             <CardContent>
-              {isLoading || !kpi.value ? (
+              {isLoading || kpi.value == null ? (
                 <Skeleton className="h-8 w-24 bg-[#21262d]" />
               ) : (
-                <p className="text-2xl font-bold text-[#e6edf3]">{kpi.value}</p>
+                <>
+                  <p className="text-2xl font-bold text-[#e6edf3]">{kpi.value}</p>
+                  {kpi.detail && (
+                    <p className="text-[11px] text-[#6e7681] mt-1">{kpi.detail}</p>
+                  )}
+                </>
               )}
             </CardContent>
           </Card>
         ))}
       </div>
+      {/* ---- NSLI & True Gross suite (add-only; independent date windows) */}
+      <NsliAnalyticsSuite />
 
       {/* ---- Section 3: Rep Leaderboard Table --------------------------- */}
       <Card className="bg-[#161b22] border-[#30363d] mb-6">
@@ -330,7 +414,7 @@ export default function SalesPage() {
                       { field: "wonJobs" as SortField, label: "Won", align: "right" },
                       { field: "lostJobs" as SortField, label: "Lost", align: "right" },
                       { field: "closeRate" as SortField, label: "Close Rate", align: "right" },
-                      { field: "revenue" as SortField, label: "Revenue", align: "right" },
+                      { field: "revenue" as SortField, label: "Estimates Signed $", align: "right" },
                       { field: "avgCycleDays" as SortField, label: "Avg Cycle Days", align: "right" },
                     ] as const
                   ).map((col) => (
@@ -340,6 +424,13 @@ export default function SalesPage() {
                         col.align === "right" ? "text-right" : "text-left"
                       }`}
                       onClick={() => handleSort(col.field)}
+                      title={
+                        col.field === "avgCycleDays"
+                          ? "Average days from job created_at to sold_at (else first signed estimate). — when no closed/signed jobs."
+                          : col.field === "revenue"
+                            ? "Sum of Approved/Invoiced estimate totals signed in period"
+                            : undefined
+                      }
                     >
                       {col.label}
                       <SortArrow field={col.field} />
@@ -381,10 +472,27 @@ export default function SalesPage() {
                         </span>
                       </TableCell>
                       <TableCell className="text-right text-[#e6edf3] font-medium tabular-nums">
-                        {formatCurrency(rep.revenue)}
+                        {formatCurrency(rep.estimatesSignedTotal ?? rep.revenue)}
+                        {rep.estimatesSignedCount > 0 && (
+                          <span className="block text-[10px] font-normal text-[#6e7681]">
+                            n={rep.estimatesSignedCount}
+                          </span>
+                        )}
                       </TableCell>
-                      <TableCell className="text-right text-[#8b949e] tabular-nums">
-                        {rep.avgCycleDays}d
+                      <TableCell
+                        className="text-right text-[#8b949e] tabular-nums"
+                        title={
+                          rep.avgCycleDays != null
+                            ? `n=${rep.cycleSampleN} · created_at → sold_at / signed estimate`
+                            : "No closed/signed jobs with valid cycle days in this period"
+                        }
+                      >
+                        {formatCycleDays(rep.avgCycleDays)}
+                        {rep.avgCycleDays != null && rep.cycleSampleN > 0 && (
+                          <span className="block text-[10px] text-[#6e7681]">
+                            n={rep.cycleSampleN}
+                          </span>
+                        )}
                       </TableCell>
                     </TableRow>
                   );
