@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getNsliAnalytics } from "@/lib/nsli-analytics";
+import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -29,7 +30,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Invalid record_type" }, { status: 400 });
     }
 
-    const payload = await getNsliAnalytics(recordType);
+    const cacheKey = `nsli-analytics:${recordType}`;
+    const payload = await withServerCache(cacheKey, DEFAULT_TTL_MS, () =>
+      getNsliAnalytics(recordType),
+    );
 
     if (!payload.recordTypes.includes(recordType)) {
       return NextResponse.json(
@@ -39,7 +43,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json(payload, {
-      headers: { "Cache-Control": "private, max-age=120" },
+      headers: { "Cache-Control": "private, s-maxage=300, stale-while-revalidate=60" },
     });
   } catch (error) {
     console.error(

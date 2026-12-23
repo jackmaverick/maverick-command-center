@@ -175,7 +175,7 @@ function conversionColor(rate: number): string {
 /* -- Main Component ------------------------------------------------------- */
 
 export default function SalesPage() {
-  const [period, setPeriod] = useState("reference");
+  const [period, setPeriod] = useState("month");
   const [segment, setSegment] = useState<string>("all");
   const [selectedRepId, setSelectedRepId] = useState<string | null>(null);
   const [sortField, setSortField] = useState<SortField>("revenue");
@@ -270,7 +270,34 @@ export default function SalesPage() {
             </p>
           )}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* This Week / This Month quick toggles */}
+          <div
+            role="group"
+            aria-label="Period"
+            className="inline-flex rounded-lg border border-[#30363d] bg-[#0d1117] p-0.5 text-[12px]"
+          >
+            {(
+              [
+                { id: "week", label: "This Week" },
+                { id: "month", label: "This Month" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={period === opt.id}
+                onClick={() => setPeriod(opt.id)}
+                className={`rounded-md px-3 py-1.5 transition-colors ${
+                  period === opt.id
+                    ? "bg-[#21262d] text-[#e6edf3]"
+                    : "text-[#8b949e] hover:text-[#e6edf3]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
           <Select value={segment} onValueChange={setSegment}>
             <SelectTrigger className="w-[160px] bg-[#161b22] border-[#30363d] text-[#e6edf3]">
               <SelectValue placeholder="All Segments" />
@@ -282,8 +309,9 @@ export default function SalesPage() {
               >
                 All Segments
               </SelectItem>
-              {(Object.entries(SEGMENTS) as [Segment, (typeof SEGMENTS)[Segment]][]).map(
-                ([key, seg]) => (
+              {(Object.entries(SEGMENTS) as [Segment, (typeof SEGMENTS)[Segment]][])
+                .filter(([key]) => key !== "warranty")
+                .map(([key, seg]) => (
                   <SelectItem
                     key={key}
                     value={key}
@@ -291,8 +319,7 @@ export default function SalesPage() {
                   >
                     {seg.icon} {seg.label}
                   </SelectItem>
-                )
-              )}
+                ))}
             </SelectContent>
           </Select>
           <PeriodSelector value={period} onChange={setPeriod} />
@@ -367,7 +394,11 @@ export default function SalesPage() {
               </InfoTooltip>
             </CardHeader>
             <CardContent>
-              {isLoading || kpi.value == null ? (
+              {isLoading ? (
+                <Skeleton className="h-8 w-24 bg-[#21262d]" />
+              ) : isError ? (
+                <p className="text-sm text-[#f85149]">—</p>
+              ) : kpi.value == null ? (
                 <Skeleton className="h-8 w-24 bg-[#21262d]" />
               ) : (
                 <>
@@ -571,7 +602,7 @@ export default function SalesPage() {
       </Card>
 
       {/* ---- Section 5: Status-to-Status Conversions (Overall Pipeline) --- */}
-      <ConversionFunnel period={period} segment={segment === "all" ? undefined : segment} />
+      <ConversionFunnel period={period} segment={segment === "all" ? undefined : segment} excludeWarranty />
       <div className="mb-6" />
 
       {/* ---- Section 6 & 7: Follow-Up Metrics + Time Between Statuses --- */}

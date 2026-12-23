@@ -168,6 +168,22 @@ export function NsliAnalyticsSuite() {
       : data.ytd
     : null;
 
+  // When an error has occurred and there's no stale data to show, render a
+  // compact error card instead of a wall of permanent grey skeleton boxes.
+  if (isError && !data) {
+    return (
+      <section className="mb-10" aria-labelledby="nsli-suite-heading">
+        <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#58a6ff]">
+          Add-on analytics · independent date windows
+        </p>
+        <ApiErrorState
+          title="NSLI analytics could not be loaded"
+          onRetry={() => void refetch()}
+        />
+      </section>
+    );
+  }
+
   return (
     <section className="mb-10" aria-labelledby="nsli-suite-heading">
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -195,8 +211,9 @@ export function NsliAnalyticsSuite() {
             <SelectValue placeholder="Record type" />
           </SelectTrigger>
           <SelectContent className="bg-[#161b22] border-[#30363d]">
-            {(data?.recordTypes ?? ["ALL", "Retail", "Insurance", "Repairs", "Warranty"]).map(
-              (type) => (
+            {(data?.recordTypes ?? ["ALL", "Retail", "Insurance", "Repairs"])
+              .filter((t) => t !== "Warranty")
+              .map((type) => (
                 <SelectItem
                   key={type}
                   value={type}
@@ -204,18 +221,10 @@ export function NsliAnalyticsSuite() {
                 >
                   {type === "ALL" ? "All record types" : type}
                 </SelectItem>
-              ),
-            )}
+              ))}
           </SelectContent>
         </Select>
       </div>
-
-      {isError ? (
-        <ApiErrorState
-          title="NSLI analytics could not be loaded"
-          onRetry={() => void refetch()}
-        />
-      ) : null}
 
       {/* 1. Hero NSLI */}
       <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-3">

@@ -9,16 +9,21 @@ import {
   SIGNED_ESTIMATE_WHERE_SQL,
   resolveCloseRateMonth,
 } from "@/lib/sales-period";
+import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
+/** Warranty is excluded from /sales by standing rule. */
 const VALID_SEGMENTS: Segment[] = [
   "real_estate",
   "retail",
   "insurance",
   "repairs",
-  "warranty",
 ];
+
+/** Added to every query that touches v_jobs_clean to exclude Warranty. */
+const EXCLUDE_WARRANTY_SQL = `j.record_type_name <> 'Warranty'`;
 
 /** Production/field — not a sales rep. Excluded from rep-level /sales metrics only. */
 const EXCLUDED_REP_NAMES_SQL = `LOWER(BTRIM(COALESCE(sales_job.sales_rep_name, ''))) <> 'jose franco'`;
@@ -142,9 +147,11 @@ export async function GET(request: NextRequest) {
 
     const range = getDateRange(period);
     const closeMonth = resolveCloseRateMonth(period);
+    const cacheKey = `sales:${period}:${segment ?? ""}:${repJnid ?? ""}:${trade}`;
 
     // Jobs enter the period when they have a signed estimate in-window
     // (accrual / contract-signed basis), not by job created_at or invoice date.
+    // Warranty is excluded from /sales by Jack's standing rule.
     const jobPeriodConditions = [
       `EXISTS (
          SELECT 1
@@ -155,6 +162,7 @@ export async function GET(request: NextRequest) {
            AND ${SIGNED_ESTIMATE_AT_SQL} < $2::timestamptz
        )`,
       EXCLUDED_REP_NAMES_SQL,
+      EXCLUDE_WARRANTY_SQL,
     ];
     const params: unknown[] = [
       range.start.toISOString(),
@@ -192,11 +200,9 @@ export async function GET(request: NextRequest) {
       range.end.toISOString(),
     ];
     let sIdx = 3;
-    let signedJobJoin = "";
-    if (segment || trade !== "all") {
-      signedJobJoin =
-        "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
-    }
+    // Always join v_jobs_clean so we can apply the Warranty exclusion.
+    let signedJobJoin = "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
+    signedWhereParts.push(EXCLUDE_WARRANTY_SQL);
     if (segment) {
       signedWhereParts.push(segmentWhereClause(sIdx));
       signedQueryParams.push(segment);
@@ -210,14 +216,11 @@ export async function GET(request: NextRequest) {
       sIdx++;
     }
     if (tradeFilter) {
-      if (!signedJobJoin) {
-        signedJobJoin =
-          "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
-      }
       signedWhereParts.push(tradeFilter.replace(/^AND /, ""));
     }
     const signedWhere = signedWhereParts.join(" AND ");
 
+    const payload = await withServerCache(cacheKey, DEFAULT_TTL_MS, async () => {
     const [
       coreRows,
       signedRows,
@@ -428,8 +431,7 @@ export async function GET(request: NextRequest) {
     const lifetimeCleanLeads =
       parseInt(protectedRow?.clean_leads ?? "0", 10) || 0;
 
-    return NextResponse.json(
-      {
+      return {
         period: {
           key: period,
           label: range.label,
@@ -480,13 +482,12 @@ export async function GET(request: NextRequest) {
           excludedReps: ["Jose Franco"],
         },
         reps,
-      },
-      {
-        headers: {
-          "Cache-Control": "private, no-store",
-        },
-      }
-    );
+      };
+    }); // end withServerCache
+
+    return NextResponse.json(payload, {
+      headers: { "Cache-Control": "private, s-maxage=300, stale-while-revalidate=60" },
+    });
   } catch (error) {
     console.error("Sales API error:", error);
     return NextResponse.json({ error: String(error) }, { status: 500 });
