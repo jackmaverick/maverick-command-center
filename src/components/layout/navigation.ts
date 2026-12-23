@@ -70,6 +70,7 @@ export const navigationGroups: NavigationGroup[] = [
     icon: Megaphone,
     tabs: [
       { href: "/lead-sources", label: "Lead Sources" },
+      { href: "/referrals", label: "Referrals" },
       { href: "/direct-mail", label: "Direct Mail" },
       { href: "/meta-ads", label: "Meta Ads" },
       { href: "/campaigns", label: "Campaigns" },
