@@ -30,6 +30,17 @@ describe("GET /api/owners-report", () => {
     }
   });
 
+  it("casts IDEA_AGG_SQL window params as timestamptz for AT TIME ZONE", async () => {
+    queryReadOnly.mockResolvedValue([]);
+    await GET(req("http://localhost/api/owners-report?window=mtd"));
+    const ideaAggSql = queryReadOnly.mock.calls
+      .map(([sql]) => String(sql))
+      .find((sql) => sql.includes("idea_spend") && sql.includes("AT TIME ZONE"));
+    expect(ideaAggSql).toBeDefined();
+    expect(ideaAggSql).toContain("$1::timestamptz");
+    expect(ideaAggSql).toContain("$2::timestamptz");
+  });
+
   it("never selects phone or email columns", async () => {
     queryReadOnly.mockResolvedValue([]);
     await GET(req("http://localhost/api/owners-report?window=mtd"));

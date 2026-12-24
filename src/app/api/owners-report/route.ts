@@ -243,8 +243,8 @@ WITH spend AS (
     s.idea_id,
     COALESCE(SUM(s.amount), 0) AS spend
   FROM marketing.idea_spend s
-  WHERE s.spend_month >= date_trunc('month', ($1 AT TIME ZONE 'America/Chicago'))::date
-    AND s.spend_month <= date_trunc('month', (($2 - interval '1 millisecond') AT TIME ZONE 'America/Chicago'))::date
+  WHERE s.spend_month >= date_trunc('month', ($1::timestamptz AT TIME ZONE 'America/Chicago'))::date
+    AND s.spend_month <= date_trunc('month', (($2::timestamptz - interval '1 millisecond') AT TIME ZONE 'America/Chicago'))::date
   GROUP BY s.idea_id
 ),
 acts AS (
