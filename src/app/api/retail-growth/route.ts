@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { type PeriodKey, getDateRange, isValidPeriodKey, toUnixSeconds } from "@/lib/dates";
@@ -90,7 +91,7 @@ interface MarginRow {
   cost_status: string | null;
 }
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const periodParam = (searchParams.get("period") ?? "month") as PeriodKey;
@@ -240,14 +241,14 @@ export async function GET(request: NextRequest) {
          )
          SELECT
            COALESCE(j.sales_rep_name, 'Unassigned') AS sales_rep_name,
-           COUNT(*) FILTER (WHERE j.jn_date_created >= $1 AND j.jn_date_created < $2)::text AS new_leads,
+           COUNT(*) FILTER (WHERE j.jn_date_created >= $3 AND j.jn_date_created < $4)::text AS new_leads,
            COALESCE(rs.sold_jobs, '0') AS sold_jobs,
-           COUNT(*) FILTER (WHERE j.status_name = ANY($4::text[]) AND j.jn_date_status_change >= $1 AND j.jn_date_status_change < $2)::text AS lost_jobs,
+           COUNT(*) FILTER (WHERE j.status_name = ANY($5::text[]) AND j.jn_date_status_change >= $3 AND j.jn_date_status_change < $4)::text AS lost_jobs,
            COUNT(*) FILTER (WHERE j.is_closed = false)::text AS open_jobs,
            COALESCE(SUM(CASE WHEN j.is_closed = false THEN COALESCE(NULLIF(j.approved_estimate_total, 0), NULLIF(j.last_estimate, 0), NULLIF(j.approved_invoice_total, 0), 0) ELSE 0 END), 0)::text AS open_pipeline,
            COALESCE(rs.sold_value, '0') AS sold_value,
-           COALESCE(SUM(CASE WHEN i.date_invoice >= $1 AND i.date_invoice < $2 AND i.is_active = true THEN i.total ELSE 0 END), 0)::text AS invoiced_revenue,
-           AVG(CASE WHEN j.status_name IN ('Estimate Sent', 'Estimating') THEN GREATEST(0, ($5 - COALESCE(j.jn_date_status_change, j.jn_date_created)) / 86400.0) END)::text AS avg_followup_days
+           COALESCE(SUM(CASE WHEN i.date_invoice >= $3 AND i.date_invoice < $4 AND i.is_active = true THEN i.total ELSE 0 END), 0)::text AS invoiced_revenue,
+           AVG(CASE WHEN j.status_name IN ('Estimate Sent', 'Estimating') THEN GREATEST(0, ($6 - COALESCE(j.jn_date_status_change, j.jn_date_created)) / 86400.0) END)::text AS avg_followup_days
          FROM jobs j
          LEFT JOIN invoices i ON i.job_jnid = j.jnid
          LEFT JOIN rep_sold rs ON rs.sales_rep_name = COALESCE(j.sales_rep_name, 'Unassigned')
@@ -535,3 +536,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = cachedReport(["/api/retail-growth?period=month"], 90, loadReport);

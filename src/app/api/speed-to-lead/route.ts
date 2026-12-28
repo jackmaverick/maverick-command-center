@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { type PeriodKey, getDateRange, isValidPeriodKey } from "@/lib/dates";
@@ -108,7 +109,7 @@ function buildSegmentClause(
 // GET /api/speed-to-lead
 // ---------------------------------------------------------------------------
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
 
@@ -551,3 +552,5 @@ async function queryPipelineVelocity(
 
   return query<VelocityRow>(sql, params);
 }
+
+export const GET = cachedReport(["/api/speed-to-lead?period=month"], 60, loadReport);

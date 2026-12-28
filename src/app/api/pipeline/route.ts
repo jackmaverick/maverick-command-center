@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { ORDERED_STATUSES, STATUS_TO_STAGE, type Stage, type TradeFilter, TRADE_CF_YES_VALUES } from "@/lib/constants";
@@ -251,7 +252,7 @@ function buildTradeFilter(trade: TradeFilter): string {
   return `AND j.${config.cf} = '${config.value.replace(/'/g, "''")}'`;
 }
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const recordTypeParam = request.nextUrl.searchParams.get("recordType");
     const recordType = recordTypeParam && TRACKED_RECORD_TYPES.includes(recordTypeParam)
@@ -677,3 +678,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = cachedReport(["/api/pipeline"], 25, loadReport);

@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { toUnixSeconds } from "@/lib/dates";
@@ -20,7 +21,7 @@ interface MonthData {
   yoyDelta: number | null; // percentage change
 }
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const monthsParam = searchParams.get("months");
@@ -138,3 +139,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = cachedReport(["/api/leads?months=6"], 120, loadReport);

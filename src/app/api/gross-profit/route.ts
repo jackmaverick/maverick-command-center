@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { type PeriodKey, getDateRange, isValidPeriodKey, toUnixSeconds } from "@/lib/dates";
@@ -68,7 +69,7 @@ function money(v: string | number | null | undefined): number {
   return Math.round((Number(v ?? 0) + Number.EPSILON) * 100) / 100;
 }
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const period = (searchParams.get("period") ?? "all") as PeriodKey;
@@ -184,3 +185,5 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }
+
+export const GET = cachedReport(["/api/gross-profit?period=reference"], 60, loadReport);

@@ -1,3 +1,4 @@
+import { Providers } from "@/components/providers";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -150,7 +151,7 @@ describe("page", () => {
     expect(out).not.toMatch(/Observed CRM records|Historical evidence|Not official inbound KPIs|Proxy:|no verified weekly series|Why it can.t be official/);
   });
   it("the default export renders the loading state while data loads", () => {
-    const out = html(createElement(InboundSalesPage));
+    const out = html(createElement(Providers, { children: createElement(InboundSalesPage) }));
     expect(out).toContain("Liz this week");
     expect(out).toContain("Loading weekly data");
     expect(out).toContain("Loading Liz");

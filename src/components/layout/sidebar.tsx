@@ -1,8 +1,10 @@
 "use client";
 
-import Link from "next/link";
+import { ReportLink } from "./report-link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { prepareReports } from "@/lib/navigation-data";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -16,6 +18,29 @@ export function Sidebar() {
     group.tabs.some((tab) => isNavigationTabActive(pathname, tab.href))
   );
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
+
+  const client = useQueryClient();
+
+  // Start the slow default reads when a section is explicitly opened.
+  // One destination at a time. Stop on navigation, collapse or a hidden tab.
+  useEffect(() => {
+    const group = navigationGroups.find(g => g.label === expandedGroup);
+    if (!group || group === activeGroup || !window.matchMedia("(min-width: 1024px)").matches) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (connection?.saveData) return;
+    const targets = ["/", "/metrics", "/sales", "/leads", "/pipeline", "/lead-sources", "/meta-ads"];
+    let cancelled = false;
+    async function prepare() {
+      for (const href of targets) {
+        if (cancelled || document.hidden || client.isFetching()) return;
+        if (href !== pathname && group?.tabs.some(tab => tab.href === href)) {
+          await prepareReports(client, href);
+        }
+      }
+    }
+    const timer = window.setTimeout(prepare, 150);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [client, expandedGroup, pathname, activeGroup]);
 
   return (
     <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#0d1117] border-r border-[#30363d]">
@@ -71,7 +96,7 @@ export function Sidebar() {
                       const isActive = isNavigationTabActive(pathname, tab.href);
                       return (
                         <li key={tab.href}>
-                          <Link
+                          <ReportLink
                             href={tab.href}
                             className={cn(
                               "block rounded-md px-3 py-1.5 text-xs transition-colors",
@@ -81,7 +106,7 @@ export function Sidebar() {
                             )}
                           >
                             {tab.label}
-                          </Link>
+                          </ReportLink>
                         </li>
                       );
                     })}

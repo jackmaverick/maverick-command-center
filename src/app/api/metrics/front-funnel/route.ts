@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { queryOne } from "@/lib/db";
 import {
@@ -810,7 +811,7 @@ SELECT
   (SELECT data FROM sales_summary) AS sales_summary
 `;
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const requestedPeriod = new URL(request.url).searchParams.get("period") ?? "reference";
     const period: MetricsPeriod = isMetricsPeriod(requestedPeriod)
@@ -878,3 +879,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = cachedReport(["/api/metrics/front-funnel?period=reference"], 25, loadReport);

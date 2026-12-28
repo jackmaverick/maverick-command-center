@@ -1,3 +1,4 @@
+import { invalidateReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query, queryOne } from "@/lib/db";
 
@@ -66,6 +67,7 @@ export async function POST(request: NextRequest) {
       [job_jnid, store_name, amount, description || null, purchase_date || null]
     );
 
+    await invalidateReport("/api/gross-profit?period=reference");
     return NextResponse.json({ cost: row ? formatRow(row) : null });
   } catch (error) {
     console.error("Retail costs POST error:", error);
@@ -82,6 +84,7 @@ export async function DELETE(request: NextRequest) {
     }
 
     await query("DELETE FROM job_retail_costs WHERE id = $1", [id]);
+    await invalidateReport("/api/gross-profit?period=reference");
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error("Retail costs DELETE error:", error);

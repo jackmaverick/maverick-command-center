@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getCtDateBounds, type PeriodKey, getDateRange, getPreviousDateRange, isValidPeriodKey, toUnixSeconds } from "@/lib/dates";
@@ -8,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 const EFFECTIVE_INVOICE_DATE = "COALESCE(i.date_invoice, i.jn_date_created)";
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const periodParam = (searchParams.get("period") ?? "reference") as PeriodKey;
@@ -22,13 +23,12 @@ export async function GET(request: NextRequest) {
     const endUnix = toUnixSeconds(range.end);
     const dateBounds = getCtDateBounds(range);
 
+    let partial = false;
     // Run all queries in parallel for performance
     const [
       revenueRows,
       pipelineRows,
-      newLeadsRows,
       conversionRows,
-      avgTicketRows,
       previousRevenueRows,
       funnelRows,
       revenueByTypeRows,
@@ -36,13 +36,12 @@ export async function GET(request: NextRequest) {
       opportunitiesBySegmentRows,
       soldJobsBySegmentRows,
       qboRevenueRows,
-      soldThisPeriodByTradeRows,
-      soldThisPeriodBySegmentRows,
-      soldThisPeriodTotalRows,
+      soldRows,
     ] = await Promise.all([
       // 1. YTD Revenue (accrual basis - uses date_invoice BIGINT)
-      query<{ total: string }>(
-        `SELECT COALESCE(SUM(i.total), 0) AS total
+      query<{ total: string; avg_ticket: string }>(
+        `SELECT COALESCE(AVG(i.total) FILTER (WHERE i.total > 0), 0) AS avg_ticket,
+                COALESCE(SUM(i.total), 0) AS total
          FROM metrics.v_billed_invoices i
          WHERE ${EFFECTIVE_INVOICE_DATE} >= $1
            AND ${EFFECTIVE_INVOICE_DATE} < $2`,
@@ -135,15 +134,6 @@ export async function GET(request: NextRequest) {
         []
       ),
 
-      // 3. New Leads - jobs created in period (active, non-archived only)
-      query<{ count: string }>(
-        `SELECT COUNT(*) AS count
-         FROM metrics.v_sales_funnel_jobs funnel
-         WHERE funnel.created_at >= to_timestamp($1)
-           AND funnel.created_at < to_timestamp($2)`,
-        [startUnix, endUnix]
-      ),
-
       // 4. Conversion rate from the canonical clean funnel mapping.
       query<{ total: string; converted: string }>(
         `SELECT
@@ -152,16 +142,6 @@ export async function GET(request: NextRequest) {
          FROM metrics.v_sales_funnel_jobs funnel
          WHERE funnel.created_at >= to_timestamp($1)
            AND funnel.created_at < to_timestamp($2)`,
-        [startUnix, endUnix]
-      ),
-
-      // 5. Avg Ticket - average invoice total for invoiced jobs in period
-      query<{ avg_ticket: string }>(
-        `SELECT COALESCE(AVG(i.total), 0) AS avg_ticket
-         FROM metrics.v_billed_invoices i
-         WHERE ${EFFECTIVE_INVOICE_DATE} >= $1
-           AND ${EFFECTIVE_INVOICE_DATE} < $2
-           AND i.total > 0`,
         [startUnix, endUnix]
       ),
 
@@ -264,13 +244,14 @@ export async function GET(request: NextRequest) {
            AND txn_date < $2::date
            AND COALESCE(total_amount, 0) > 0`,
         [dateBounds.startDate, dateBounds.endDateExclusive]
-      ).catch(() => [{ total: "0", balance: "0", count: "0" }]),
+      ).catch(() => { partial = true; return [{ total: "0", balance: "0", count: "0" }]; }),
 
       // 13. Sold This Period by Trade - first time job entered Sold stage (jn_stage), any vintage
-      query<{ trade: string; jobs: string; value: string }>(
+      query<{ trade: string; jobs: string; value: string; kind: string }>(
         `WITH sold_jobs AS (
            SELECT
              j.jnid,
+             ${SEGMENT_SQL} AS segment,
              j.cf_string_24,
              j.cf_string_25,
              j.cf_string_26,
@@ -283,61 +264,39 @@ export async function GET(request: NextRequest) {
              AND stage.sold_at < $2
              AND j.record_type_name IS DISTINCT FROM 'Warranty'
          )
-         SELECT 'Roof' AS trade,
+         SELECT 'trade' AS kind, 'Roof' AS trade,
            COUNT(jnid) FILTER (WHERE cf_string_24 = '🏠 Y')::text AS jobs,
            COALESCE(SUM(estimate_value) FILTER (WHERE cf_string_24 = '🏠 Y'), 0)::text AS value
          FROM sold_jobs
          UNION ALL
-         SELECT 'Siding' AS trade,
+         SELECT 'trade', 'Siding' AS trade,
            COUNT(jnid) FILTER (WHERE cf_string_25 = '🧱 Y')::text AS jobs,
            COALESCE(SUM(estimate_value) FILTER (WHERE cf_string_25 = '🧱 Y'), 0)::text AS value
          FROM sold_jobs
          UNION ALL
-         SELECT 'Gutters' AS trade,
+         SELECT 'trade', 'Gutters' AS trade,
            COUNT(jnid) FILTER (WHERE cf_string_26 = '💧Y')::text AS jobs,
            COALESCE(SUM(estimate_value) FILTER (WHERE cf_string_26 = '💧Y'), 0)::text AS value
          FROM sold_jobs
          UNION ALL
-         SELECT 'Windows' AS trade,
+         SELECT 'trade', 'Windows' AS trade,
            COUNT(jnid) FILTER (WHERE cf_string_27 = '🪟 Y')::text AS jobs,
            COALESCE(SUM(estimate_value) FILTER (WHERE cf_string_27 = '🪟 Y'), 0)::text AS value
          FROM sold_jobs
          UNION ALL
-         SELECT 'Repairs' AS trade,
+         SELECT 'trade', 'Repairs' AS trade,
            COUNT(jnid) FILTER (WHERE record_type_name = 'Repairs')::text AS jobs,
            COALESCE(SUM(estimate_value) FILTER (WHERE record_type_name = 'Repairs'), 0)::text AS value
+         FROM sold_jobs
+         UNION ALL
+         SELECT 'segment', segment, COUNT(jnid)::text, COALESCE(SUM(estimate_value), 0)::text
+         FROM sold_jobs GROUP BY segment
+         UNION ALL
+         SELECT 'total', '', COUNT(jnid)::text, COALESCE(SUM(estimate_value), 0)::text
          FROM sold_jobs`,
         [range.start, range.end]
       ),
 
-      // 14. Sold This Period by Segment - first time job entered Sold stage (jn_stage), any vintage
-      query<{ segment: string; jobs: string; value: string }>(
-        `SELECT
-           ${SEGMENT_SQL} AS segment,
-           COUNT(j.jnid)::text AS jobs,
-           COALESCE(SUM(COALESCE(NULLIF(j.approved_estimate_total, 0), j.last_estimate, 0)), 0)::text AS value
-         FROM metrics.v_stage_dates stage
-         JOIN metrics.v_jobs_clean j ON j.jnid = stage.job_jnid
-         WHERE stage.sold_at >= $1
-           AND stage.sold_at < $2
-           AND j.record_type_name IS DISTINCT FROM 'Warranty'
-         GROUP BY segment
-         ORDER BY jobs DESC`,
-        [range.start, range.end]
-      ),
-
-      // 15. Sold This Period Total (Distinct) - first time job entered Sold stage (jn_stage)
-      query<{ total_jobs: string; total_value: string }>(
-        `SELECT
-           COUNT(j.jnid)::text AS total_jobs,
-           COALESCE(SUM(COALESCE(NULLIF(j.approved_estimate_total, 0), j.last_estimate, 0)), 0)::text AS total_value
-         FROM metrics.v_stage_dates stage
-         JOIN metrics.v_jobs_clean j ON j.jnid = stage.job_jnid
-         WHERE stage.sold_at >= $1
-           AND stage.sold_at < $2
-           AND j.record_type_name IS DISTINCT FROM 'Warranty'`,
-        [range.start, range.end]
-      ),
     ]);
 
     // ── Process results ─────────────────────────────────────────────────
@@ -375,7 +334,7 @@ export async function GET(request: NextRequest) {
     const qboRevenueVariance = Math.round((qboRevenue - revenue) * 100) / 100;
 
     // 3. New leads
-    const newLeads = parseInt(newLeadsRows[0]?.count ?? "0", 10);
+    const newLeads = parseInt(conversionRows[0]?.total ?? "0", 10);
 
     // 4. Conversion rate
     const totalJobs = parseInt(conversionRows[0]?.total ?? "0", 10);
@@ -383,7 +342,7 @@ export async function GET(request: NextRequest) {
     const conversionRate = totalJobs > 0 ? (convertedJobs / totalJobs) * 100 : 0;
 
     // 5. Avg ticket
-    const avgTicket = parseFloat(avgTicketRows[0]?.avg_ticket ?? "0");
+    const avgTicket = parseFloat(revenueRows[0]?.avg_ticket ?? "0");
 
     // 6. Revenue delta (percentage change from previous period)
     const prevRange = getPreviousDateRange(period);
@@ -453,7 +412,7 @@ export async function GET(request: NextRequest) {
 
     // 13. Sold This Period by Trade (first sold in period, any vintage)
     const tradeNames = ['Roof', 'Siding', 'Gutters', 'Windows', 'Repairs'];
-    const tradeRowMap = new Map(soldThisPeriodByTradeRows.map(r => [r.trade, r]));
+    const tradeRowMap = new Map(soldRows.filter(r => r.kind === "trade").map(r => [r.trade, r]));
     const soldThisPeriodByTrade: Array<{ trade: string; jobs: number; value: number }> = tradeNames.map(trade => {
       const row = tradeRowMap.get(trade);
       return {
@@ -464,13 +423,15 @@ export async function GET(request: NextRequest) {
     });
 
     // 15. Sold This Period Total (from parallel query)
-    const totalSoldThisPeriodJobs = parseInt(soldThisPeriodTotalRows[0]?.total_jobs ?? "0", 10);
-    const totalSoldThisPeriodValue = parseFloat(soldThisPeriodTotalRows[0]?.total_value ?? "0");
+    const total = soldRows.find(r => r.kind === "total");
+    const totalSoldThisPeriodJobs = parseInt(total?.jobs ?? "0", 10);
+    const totalSoldThisPeriodValue = parseFloat(total?.value ?? "0");
 
     // 14. Sold This Period by Segment
     const soldThisPeriodBySegment: Record<string, { jobs: number; value: number }> = {};
-    for (const row of soldThisPeriodBySegmentRows) {
-      soldThisPeriodBySegment[row.segment] = {
+    for (const row of soldRows) {
+      if (row.kind !== "segment") continue;
+      soldThisPeriodBySegment[row.trade] = {
         jobs: parseInt(row.jobs, 10),
         value: parseFloat(row.value),
       };
@@ -540,7 +501,8 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(dashboard, {
       headers: {
-        "Cache-Control": "public, s-maxage=300, stale-while-revalidate=900",
+        "Cache-Control": "private, no-store",
+        ...(partial ? { "X-Partial-Data": "qbo" } : {}),
       },
     });
   } catch (error) {
@@ -566,3 +528,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = cachedReport(["/api/dashboard?period=reference"], 120, loadReport);
