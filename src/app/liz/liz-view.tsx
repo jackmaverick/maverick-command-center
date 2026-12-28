@@ -157,6 +157,12 @@ export type LizByDayRow = {
   outbound_conversations: number;
   inbound_answered: number;
   unique_customers: number;
+  new_lead_calls?: number;
+  existing_customer_calls?: number;
+  is_weekend?: boolean;
+  is_closed?: boolean;
+  closure_label?: string | null;
+  is_workday?: boolean;
 };
 
 export type LizByDayState = ActivityFeed & {
@@ -183,19 +189,29 @@ function LizByDaySection({ state }: { state?: LizByDayState }) {
                 <th className="py-2 pr-3 text-right font-medium">Outbound conversations</th>
                 <th className="py-2 pr-3 text-right font-medium">Inbound answered</th>
                 <th className="py-2 text-right font-medium">Unique customers</th>
+                <th className="py-2 pl-3 text-right font-medium">New leads</th>
+                <th className="py-2 pl-3 text-right font-medium">Existing</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
-                <tr key={row.day} className="border-t border-white/10 tabular-nums text-slate-200">
-                  <td className="py-2 pr-3 text-slate-300">{weekdayDateLabel(row.day)}</td>
-                  <td className="py-2 pr-3 text-right">{row.calls}</td>
-                  <td className="py-2 pr-3 text-right">{row.outbound}</td>
-                  <td className="py-2 pr-3 text-right">{row.outbound_conversations}</td>
-                  <td className="py-2 pr-3 text-right">{row.inbound_answered}</td>
-                  <td className="py-2 text-right">{row.unique_customers}</td>
-                </tr>
-              ))}
+              {rows.map((row) => {
+                const off = row.is_workday === false || row.is_closed || row.is_weekend;
+                return (
+                  <tr key={row.day} className={"border-t border-white/10 tabular-nums " + (off && row.calls === 0 ? "text-slate-500" : "text-slate-200")}>
+                    <td className="py-2 pr-3 text-slate-300">
+                      {weekdayDateLabel(row.day)}
+                      {off && <span className="ml-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400" title={row.closure_label || (row.is_weekend ? "Weekend" : "Closed")}>{row.is_closed ? "Closed" : "Off"}</span>}
+                    </td>
+                    <td className="py-2 pr-3 text-right">{row.calls}</td>
+                    <td className="py-2 pr-3 text-right">{row.outbound}</td>
+                    <td className="py-2 pr-3 text-right">{row.outbound_conversations}</td>
+                    <td className="py-2 pr-3 text-right">{row.inbound_answered}</td>
+                    <td className="py-2 text-right">{row.unique_customers}</td>
+                    <td className="py-2 pl-3 text-right text-emerald-200">{row.new_lead_calls ?? "—"}</td>
+                    <td className="py-2 pl-3 text-right text-amber-200">{row.existing_customer_calls ?? "—"}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           <p className="mt-3 text-[11px] leading-5 text-slate-500">Unique customers are counted for that day. A weekly unique total comes from metrics.v_csr_calls_weekly and is not the sum of these days.</p>
@@ -351,7 +367,7 @@ export function LizScorecardView({ weekly, monthly, lizByDay, onRefresh, refresh
           <p className="mt-3 text-xs text-slate-300">This week so far <span className="font-mono text-teal-100">{speed.thisMedianMin === null ? "—" : fmtMinutes(speed.thisMedianMin)}</span></p>
           <p className="mt-1 text-xs text-slate-300">{speed.pooledWeeks}-week pooled median <span className="font-mono text-amber-200">{speed.pooledMedianMin === null ? "—" : fmtMinutes(speed.pooledMedianMin)}</span></p>
           <p className="mt-3 text-[11px] leading-5 text-slate-400">Coverage last week: {ofN(speed.lastCovered, speed.lastLeads)} leads ({pct(speed.lastCoveragePct)}). This week so far: {ofN(speed.thisCovered, speed.thisLeads)} ({pct(speed.thisCoveragePct)}). {pct(speed.lastWithin15Pct)} of responded leads last week were inside 15 minutes.</p>
-          <p className="mt-2 text-[11px] leading-5 text-slate-500">Median clock minutes from the first inbound call, text, or AnswerConnect call to a live answer or the first human outbound call or text. The {speed.pooledWeeks}-week figure is one pooled median, not an average of the weekly medians. Coverage is partial: some clocks start from an estimated JobNimbus created time when no earlier arrival is known.</p>
+          <p className="mt-2 text-[11px] leading-5 text-slate-500">Business-hours minutes only (Mon–Fri 8:00 AM–6:00 PM CT; weekends, US holidays, and office closures like Nov 25–27, Dec 23–27, and Dec 31–Jan 1 paused; after-hours starts at next 8:00 AM open). Starts at first inbound contact (up to 7 days before JobNimbus job creation) to a live answered Quo call or first human outbound Quo call/text (live Gmail mailbox sync is pending). Excludes Bob Blake&apos;s jobs (kept in company funnel), Storm/Hail Alert auto-jobs, and spam/non-leads. The {speed.pooledWeeks}-week figure is one pooled median, not an average of the weekly medians.</p>
         </article>
 
         <article className="rounded-2xl border border-white/10 bg-[#111a26] p-4 sm:p-5">
@@ -363,7 +379,7 @@ export function LizScorecardView({ weekly, monthly, lizByDay, onRefresh, refresh
           <p className="mt-2 text-[11px] leading-5 text-slate-400">This week so far: {appt.weekToDateText} (N={appt.weekToDateN} lead{appt.weekToDateN === 1 ? "" : "s"} 24h old){appt.weekToDateSmallSample ? " · small sample" : ""}</p>
           <p className="mt-1 text-[11px] text-slate-500">Team last week: median {formatHoursToBook(appt.lastTeamMedianHours)}, {fmtApptPct(appt.lastTeamPctWithin24h)} within 24h (N={appt.lastTeamLeads ?? "—"}, {appt.lastTeamBooked ?? "—"} booked).</p>
           <div className="mt-4"><SpeedTrend points={appt.trend} /></div>
-          <p className="mt-3 text-[11px] leading-5 text-slate-500">Clock hours from the lead being created to the first appointment task Liz created. Her percent is her share of all new leads that week. Her median is among the bookings she created. Leads that arrive outside Mon–Fri 8–5 CT book slower, and the start time is the JobNimbus created time.</p>
+          <p className="mt-3 text-[11px] leading-5 text-slate-500">Clock hours from JobNimbus job creation to the first appointment task Liz created (every booked appointment needs a JobNimbus job attached; by contrast, Speed to Lead starts at first inbound contact). Her percent is her share of all new leads that week. Her median is among the bookings she created.</p>
         </article>
       </section>
 
@@ -377,6 +393,10 @@ export function LizScorecardView({ weekly, monthly, lizByDay, onRefresh, refresh
           <li>Her bookings, booked rate, and calls average {model.herAverage.label}. That window grows until 13 complete weeks.</li>
           <li>Held rate, close ratio, signed ticket, canceled-sold, and speed to lead are team measures over {model.held.averageWeeks} complete weeks{model.held.averageStart && model.held.averageEnd ? " (" + shortDay(model.held.averageStart) + "–" + shortDay(model.held.averageEnd) + ")" : ""}.</li>
           <li>Rates are pooled from the counts. They are not an average of the weekly percentages.</li>
+          <li>Speed to Lead uses a business-hours-only clock (Mon–Fri 8:00 AM–6:00 PM CT), excluding weekends, major US holidays, and Maverick office closures in metrics.office_closures (including Nov 25–27, Dec 23–27, and Dec 31–Jan 1). After-hours leads start at the next 8:00 AM CT open (responded before open = 0 min).</li>
+          <li>Speed to Lead counts live answered inbound Quo calls and human outbound Quo calls/texts (live Liz and info Gmail mailbox sync is not yet wired to Supabase). Bob Blake&apos;s jobs are excluded from Speed to Lead only (kept in company funnel), along with Storm/Hail Alert auto-jobs and spam/non-leads.</li>
+          <li>Liz&apos;s daily calls split New Leads vs. Existing / Production Customers (contacts with a sold/production job) and exclude weekends and metrics.office_closures from Days worked so closed days do not skew daily averages.</li>
+          <li>Clock start distinction: Speed to Lead starts at first inbound contact (up to 7 days before JobNimbus job creation), whereas Speed to Appointment starts at JobNimbus job creation because every booked appointment needs a job attached.</li>
           {SPEED_TO_APPT_CAVEATS.map((line) => <li key={line}>{line}</li>)}
         </ul>
       </details>

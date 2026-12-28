@@ -139,7 +139,7 @@ export const SPEED_TO_APPT_TOOLTIP =
 
 export const SPEED_TO_APPT_CAVEATS = [
   "Clock hours, not business hours. Over 10/19-12/7, leads created outside Mon-Fri 8-5 CT (N=31) had a median of 51.8 h and 6.5% booked within 24h, against 0.5 h and 39.0% for in-hours leads (N=118).",
-  "The start clock is the JobNimbus job created time, which is an estimate for some web and Hatch leads.",
+  "For Speed to Appointment, the start clock is the JobNimbus job created time (every booked appointment needs a job attached). Speed to Lead is separate and starts at first inbound contact up to 7 days earlier.",
   "Liz began making bookings the week of Nov 30, so earlier weeks show her with almost none. Don't read that as slow.",
   "A booking logged before the job record (negative time) counts as 0 hours.",
   "Recent weeks still rise as late bookings arrive.",
