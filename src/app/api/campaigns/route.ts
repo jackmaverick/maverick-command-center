@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { query as runQuery } from "@/lib/db";
 import { NOT_A_CAMPAIGN } from "@/lib/campaigns/why";
 import {
   chicagoWeekKeys,
@@ -235,7 +235,33 @@ const OUTBOUND_LABELS: Record<string, { name: string; group: string }> = {
   "storm-hail-1in": { name: "Storm hail 1-inch email", group: "Storm / marketing" },
 };
 
+// Coalesce simultaneous reads only. Every subsequent refresh gets a new report.
+let active: Promise<NextResponse> | undefined;
+
 export async function GET() {
+  active ??= loadCampaigns().finally(() => { active = undefined; });
+  return (await active).clone();
+}
+
+// Limit the work submitted to the five-slot pool. Waiting for a slot inside
+// pg for more than five seconds otherwise aborts the entire report.
+function campaignReader() {
+  const lanes = Array.from({ length: 4 }, () => Promise.resolve());
+  let next = 0;
+  let failed = false;
+  return function query<T>(sql: string): Promise<T[]> {
+    const lane = next++ % lanes.length;
+    const result = lanes[lane].then(() => {
+      if (failed) throw new Error("Campaign read cancelled");
+      return runQuery<T>(sql);
+    });
+    lanes[lane] = result.then(() => {}, () => { failed = true; });
+    return result;
+  };
+}
+
+async function loadCampaigns() {
+  const query = campaignReader();
   try {
     const now = new Date();
     const weekKeys = chicagoWeekKeys(now);
@@ -251,8 +277,7 @@ export async function GET() {
       engineSettings,
       bridgeOpeners,
       heartbeats,
-      jnDay0Weekly,
-      jnDay0Totals,
+      dayZero,
       schedWeekly,
       schedTotals,
       schedIssues,
@@ -421,7 +446,7 @@ export async function GET() {
       ),
       // JobNimbus automation Day 0 claim email. activity_date stores CT wall-clock time
       // tagged +00, so re-read it as CT. Sends to an internal maverickexteriors address are tests.
-      query<WeekRow & { tests: number }>(
+      query<WeekRow & { tests: number; last_sent: Date | null; real_recent: number; sent_today: number; sent_7d: number }>(
         `WITH a AS (
            SELECT ((activity_date AT TIME ZONE 'UTC') AT TIME ZONE '${TZ}') AS sent_at,
                   content ~* 'to:[^\\n]{0,80}@maverickexteriors' AS internal
@@ -430,17 +455,12 @@ export async function GET() {
               AND (subject ILIKE '%claim number matters%' OR content ILIKE '%why the claim number matters%'))
          SELECT 'jn_day0_claim_email' AS key, ${wk("sent_at")} AS wk,
                 count(*) FILTER (WHERE NOT internal)::int AS real, 0 AS not_sent,
-                count(*) FILTER (WHERE internal)::int AS tests
-           FROM a WHERE sent_at >= ${WINDOW_START} GROUP BY 2`,
-      ),
-      query<{ last_sent: Date | null; real_recent: number; sent_today: number; sent_7d: number }>(
-        `WITH a AS (
-           SELECT ((activity_date AT TIME ZONE 'UTC') AT TIME ZONE '${TZ}') AS sent_at,
-                  content ~* 'to:[^\\n]{0,80}@maverickexteriors' AS internal
-             FROM public.activities
-            WHERE performed_by_name = 'Automation (Job)' AND deleted_at IS NULL
-              AND (subject ILIKE '%claim number matters%' OR content ILIKE '%why the claim number matters%'))
-         SELECT max(sent_at) FILTER (WHERE NOT internal) AS last_sent,
+                count(*) FILTER (WHERE internal)::int AS tests,
+                NULL::timestamptz AS last_sent, 0 AS real_recent, 0 AS sent_today, 0 AS sent_7d
+           FROM a WHERE sent_at >= ${WINDOW_START} GROUP BY 2
+         UNION ALL
+         SELECT 'jn_day0_claim_email', NULL, 0, 0, 0,
+                max(sent_at) FILTER (WHERE NOT internal) AS last_sent,
                 count(*) FILTER (WHERE NOT internal AND sent_at >= ${RECENT})::int AS real_recent,
                 count(*) FILTER (WHERE NOT internal AND ${ctDay("sent_at")})::int AS sent_today,
                 count(*) FILTER (WHERE NOT internal AND sent_at >= now() - interval '7 days')::int AS sent_7d
@@ -545,10 +565,17 @@ export async function GET() {
            UNION ALL SELECT sent_at FROM public.rv_member_steps WHERE sent_at IS NOT NULL
            UNION ALL SELECT sent_at FROM public.rv_reply_sends WHERE sent_at IS NOT NULL),
          r AS (SELECT ${wk("sent_at")} AS wk, count(*)::int AS n FROM real WHERE sent_at >= ${WINDOW_START} GROUP BY 1),
-         sh AS (SELECT ${wk("at")} AS wk, count(DISTINCT contact_jnid || '|' || step)::int AS n
-                  FROM public.rv_shadow_log
-                 WHERE at >= ${WINDOW_START} AND decision IN ('would_send','hold','skip')
-                 GROUP BY 1)
+         decisions AS (
+           SELECT date_trunc('week', at AT TIME ZONE '${TZ}') AS week_start,
+                  contact_jnid || '|' || step AS decision_key
+             FROM public.rv_shadow_log
+            WHERE at >= ${WINDOW_START} AND decision IN ('would_send','hold','skip')
+            GROUP BY 1, 2
+         ),
+         sh AS (
+           SELECT to_char(week_start, 'YYYY-MM-DD') AS wk, count(decision_key)::int AS n
+             FROM decisions GROUP BY week_start
+         )
          SELECT 'rv_review_system' AS key, COALESCE(r.wk, sh.wk) AS wk,
                 COALESCE(r.n, 0) AS real, COALESCE(sh.n, 0) AS not_sent
            FROM r FULL OUTER JOIN sh ON r.wk = sh.wk`,
@@ -562,7 +589,6 @@ export async function GET() {
         daily_cap: number | null;
         last_sent: Date | null;
         real_recent: number;
-        shadow_rows_12w: number;
         sent_today: number;
         sent_7d: number;
         active_members: number;
@@ -600,7 +626,6 @@ export async function GET() {
                 (SELECT (value)::text::numeric FROM public.rv_settings WHERE key = 'daily_cap') AS daily_cap,
                 (SELECT max(sent_at) FROM real) AS last_sent,
                 (SELECT count(*) FROM real WHERE sent_at >= ${RECENT})::int AS real_recent,
-                (SELECT count(*) FROM public.rv_shadow_log WHERE at >= ${WINDOW_START})::int AS shadow_rows_12w,
                 (SELECT count(*) FROM real WHERE ${ctDay("sent_at")})::int AS sent_today,
                 (SELECT count(*) FROM real WHERE sent_at >= now() - interval '7 days')::int AS sent_7d,
                 (SELECT count(*) FROM queue)::int AS active_members,
@@ -884,9 +909,10 @@ export async function GET() {
 
     // ---------- JobNimbus automation Day 0 claim email ----------
     {
+      const jnDay0Weekly = dayZero.filter(r => r.wk !== null);
       const weekly = fillWeeks(weekKeys, jnDay0Weekly);
       const tests = jnDay0Weekly.reduce((a, r) => a + num(r.tests), 0);
-      const t = jnDay0Totals[0];
+      const t = dayZero.find(r => r.wk === null);
       const issues: string[] = ["Only the Day 0 email exists; no automated follow-up touches after it."];
       const thisWeek = weekly[weekly.length - 1]?.real ?? 0;
       if (thisWeek === 0) issues.push("Nothing sent yet this week.");
