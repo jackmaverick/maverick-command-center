@@ -25,6 +25,35 @@ describe("GET /api/campaigns", () => {
     expect(est.duePast).toBe(due - 1);
     expect(est.working.join(" ")).toContain("1 held by the daily limit");
   });
+  it("shares overlapping requests, bounds pool use and reads anew on refresh", async () => {
+    let running = 0;
+    let peak = 0;
+    query.mockImplementation(async () => {
+      peak = Math.max(peak, ++running);
+      await Promise.resolve();
+      running--;
+      return [];
+    });
+    const [first, other] = await Promise.all([GET(), GET()]);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual(await other.json());
+    const count = query.mock.calls.length;
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(peak).toBeGreaterThan(1);
+    await GET();
+    expect(query).toHaveBeenCalledTimes(count * 2);
+  });
+  it("reads Day 0 history once and separates lifetime totals from weekly counts", async () => {
+    query.mockImplementation(async (sql: string) => sql.includes("FROM public.activities") ? [
+      { wk: null, sent_today: 2, sent_7d: 4, real_recent: 5, last_sent: new Date() },
+    ] : []);
+    const body = await (await GET()).json();
+    const dayZero = body.campaigns.find((c: { id: string }) => c.id === "jn:day0_claim_email");
+    expect(dayZero.sentToday).toBe(2);
+    expect(dayZero.sent7d).toBe(4);
+    expect(query.mock.calls.filter(([sql]) => sql.includes("FROM public.activities"))).toHaveLength(1);
+    expect(query.mock.calls.filter(([sql]) => sql.includes("FROM public.rv_shadow_log"))).toHaveLength(1);
+  });
   it("only issues SELECT/WITH statements", async () => {
     query.mockResolvedValue([]);
     await GET();

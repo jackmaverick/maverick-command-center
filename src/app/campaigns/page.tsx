@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -201,7 +201,7 @@ function pillLabelFor(c: Campaign): string | undefined {
   return undefined;
 }
 
-function CampaignCard({ campaign }: { campaign: Campaign }) {
+const CampaignCard = memo(function CampaignCard({ campaign }: { campaign: Campaign }) {
   const c = campaign;
   const pillLabel = pillLabelFor(c);
   const why = whyLine(c);
@@ -330,7 +330,7 @@ function CampaignCard({ campaign }: { campaign: Campaign }) {
       )}
     </div>
   );
-}
+});
 
 function duration(seconds: number) {
   if (seconds < 90) return `${Math.round(seconds)} s`;
@@ -368,7 +368,7 @@ function WorkerCard({ worker, nowMs }: { worker: Worker; nowMs: number }) {
   );
 }
 
-function EngineSettingsPanel({ engine }: { engine: EngineSettingsInfo }) {
+const EngineSettingsPanel = memo(function EngineSettingsPanel({ engine }: { engine: EngineSettingsInfo }) {
   const flag = (v: boolean | null, on = "on", off = "off") => (
     <Chip tone={v === null ? "grey" : v ? "green" : "amber"}>{v === null ? "unknown" : v ? on : off}</Chip>
   );
@@ -401,9 +401,9 @@ function EngineSettingsPanel({ engine }: { engine: EngineSettingsInfo }) {
       </div>
     </div>
   );
-}
+});
 
-function OverviewTable({ campaigns }: { campaigns: Campaign[] }) {
+const OverviewTable = memo(function OverviewTable({ campaigns }: { campaigns: Campaign[] }) {
   const rows = campaigns.filter((c) => c.engine || c.sentToday !== null || c.sent7d !== null || !c.wired);
   return (
     <div className="mb-8 overflow-x-auto rounded-lg border border-[#30363d] bg-[#161b22]">
@@ -451,7 +451,7 @@ function OverviewTable({ campaigns }: { campaigns: Campaign[] }) {
       </table>
     </div>
   );
-}
+});
 
 function Loading() {
   return (
@@ -464,7 +464,7 @@ function Loading() {
 }
 
 export default function CampaignsPage() {
-  const { data, isLoading, isFetching, error, refetch, dataUpdatedAt } = useQuery<CampaignsResponse>({
+  const { data, isLoading, isFetching, error, refetch } = useQuery<CampaignsResponse>({
     queryKey: ["campaigns"],
     queryFn: async () => {
       const response = await fetch("/api/campaigns", { cache: "no-store" });
@@ -473,6 +473,8 @@ export default function CampaignsPage() {
       return body;
     },
     // Always live: never serve cached data, re-read every minute and when the tab regains focus.
+    // A failed read is expensive. Keep manual retry and the regular refresh instead.
+    retry: false,
     staleTime: 0,
     gcTime: 0,
     refetchInterval: REFRESH_MS,
@@ -493,7 +495,7 @@ export default function CampaignsPage() {
   const asOf = data
     ? new Date(data.generatedAt).toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit", second: "2-digit" })
     : null;
-  const ageS = dataUpdatedAt ? Math.max(0, Math.round((nowMs - dataUpdatedAt) / 1000)) : null;
+  const ageS = data ? Math.max(0, Math.round((nowMs - Date.parse(data.generatedAt)) / 1000)) : null;
 
   return (
     <div>
