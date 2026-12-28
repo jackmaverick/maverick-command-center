@@ -306,6 +306,7 @@ export async function GET() {
         real_recent: number;
         failed_recent: number;
         queued_past_due: number;
+        daily_cap_holds: number;
         due_now: number;
         overdue_24h: number;
         upcoming: number;
@@ -321,14 +322,31 @@ export async function GET() {
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.sent_at >= ${RECENT})::int AS real_recent,
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'failed' AND o.send_at >= ${RECENT})::int AS failed_recent,
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now())::int AS queued_past_due,
-                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now() AND o.send_at >= now() - interval '24 hours')::int AS due_now,
-                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now() - interval '24 hours')::int AS overdue_24h,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND cap.held)::int AS daily_cap_holds,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND cap.held IS NULL AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now() AND o.send_at >= now() - interval '24 hours')::int AS due_now,
+                count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND cap.held IS NULL AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now() - interval '24 hours')::int AS overdue_24h,
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at >= now())::int AS upcoming,
                 min(o.send_at) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at >= now()) AS next_at,
                 count(*) FILTER (WHERE ${SEQ_NOT_TEST} AND o.status = 'queued' AND o.sent_at IS NULL AND o.delay_reason IS NOT NULL)::int AS deferred,
                 count(*) FILTER (WHERE ${seqExcluded("o")})::int AS excluded_rows
            FROM public.seq_outreach o
            ${SEQ_JOINS("o")}
+           -- Mirror seq_due_outreach across jobs. Only the scheduled day's cap can
+           -- excuse a delay, and only until the next permitted window opens.
+           LEFT JOIN LATERAL (
+             SELECT true AS held FROM public.seq_outreach s
+              WHERE o.campaign_key = 'estimate_sent' AND c.enabled
+                AND coalesce((c.settings->>'send_live')::boolean, true)
+                AND o.status = 'queued' AND o.sent_at IS NULL AND o.send_at < now()
+                AND now() < public.seq_clamp_send_at(
+                  ((o.send_at AT TIME ZONE '${TZ}')::date + 1)::timestamp AT TIME ZONE '${TZ}', c.send_window)
+                AND s.status = 'sent' AND s.channel = o.channel
+                AND (s.sent_at AT TIME ZONE '${TZ}')::date = (o.send_at AT TIME ZONE '${TZ}')::date
+                AND (s.contact_jnid = o.contact_jnid
+                  OR (o.channel = 'email' AND s.to_email = o.to_email)
+                  OR (o.channel = 'text' AND s.to_phone = o.to_phone))
+              LIMIT 1
+           ) cap ON true
           GROUP BY 1`,
       ),
       // Upcoming queued rows per CT day, so "next scheduled" can show the date and how many go that day.
@@ -780,18 +798,21 @@ export async function GET() {
       } else if (c.steps_enabled < c.steps_total) {
         issues.push(`${c.steps_total - c.steps_enabled} of ${c.steps_total} steps disabled.`);
       }
-      if (t?.queued_past_due)
+      const capped = config === "on" ? num(t?.daily_cap_holds) : 0;
+      const pastDue = num(t?.queued_past_due) - capped;
+      if (capped) working.push(`${capped} held by the daily limit until the next send window. Another send was recorded for the same recipient and channel on the scheduled day.`);
+      if (pastDue)
         issues.push(
           config === "shadow"
-            ? `${t.queued_past_due} row(s) came due and are held in shadow (queued past send time).`
-            : `${t.queued_past_due} queued row(s) past their send time${c.window_open === false ? " (send window is closed right now)" : ""}.`,
+            ? `${pastDue} row(s) came due and are held in shadow (queued past send time).`
+            : `${pastDue} queued row(s) past their send time${c.window_open === false ? " (send window is closed right now)" : ""}.`,
         );
       if (t?.overdue_24h) issues.push(`${t.overdue_24h} row(s) overdue by more than 24 hours.`);
       if (breakdown.problems.total)
         issues.push(
           `Real problems (12 wk): ${breakdown.problems.total}${breakdown.problems.reasons.length ? ` (${breakdown.problems.reasons.map((r) => `${r.reason} ${r.n}`).join(", ")})` : ""}.`,
         );
-      if (!t?.sent_all_time && (breakdown.problems.total > 0 || num(t?.queued_past_due) > 0))
+      if (!t?.sent_all_time && (breakdown.problems.total > 0 || pastDue > 0))
         issues.push("Has never delivered a message.");
       if (e?.enrolled_12w) working.push(`${e.enrolled_12w} enrolled in 12 weeks, ${e.active} active now.`);
       if (breakdown.normalExits.total)
@@ -827,7 +848,7 @@ export async function GET() {
           issues,
           working,
           sentAllTime: num(t?.sent_all_time),
-          duePast: num(t?.queued_past_due),
+          duePast: pastDue,
           upcoming: num(t?.upcoming),
           sentToday: num(t?.sent_today),
           sent7d: num(t?.sent_7d),
@@ -856,7 +877,7 @@ export async function GET() {
           heartbeat: config === "off" ? null : seqHb,
           realRecent: num(t?.real_recent),
           failedRecent: num(t?.failed_recent),
-          queuedPastDue: num(t?.queued_past_due),
+          queuedPastDue: pastDue,
         },
       );
     }

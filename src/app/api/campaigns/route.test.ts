@@ -9,6 +9,22 @@ afterEach(() => {
 });
 
 describe("GET /api/campaigns", () => {
+  it.each([[1, "live"], [2, "broken"]] as const)("separates a daily hold from %i past-due rows", async (due, status) => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("steps_total")) return [{ key: "estimate_sent", enabled: true, send_live: true, steps_enabled: 1, steps_total: 1 }];
+      if (sql.includes("FROM public.service_heartbeats"))
+        return [{ service: "mac-mini:seq-send-worker", mode: "live", last_beat_at: new Date() }];
+      if (sql.includes("AS daily_cap_holds"))
+        return [{ key: "estimate_sent", queued_past_due: due, due_now: due - 1, daily_cap_holds: 1, real_recent: 1, sent_all_time: 1 }];
+      return [];
+    });
+    const body = await (await GET()).json();
+    const est = body.campaigns.find((c: { id: string }) => c.id === "seq:estimate_sent");
+    expect(est.status).toBe(status);
+    expect(est.dueNow).toBe(due - 1);
+    expect(est.duePast).toBe(due - 1);
+    expect(est.working.join(" ")).toContain("1 held by the daily limit");
+  });
   it("only issues SELECT/WITH statements", async () => {
     query.mockResolvedValue([]);
     await GET();
