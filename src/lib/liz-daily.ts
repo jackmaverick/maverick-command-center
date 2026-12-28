@@ -12,7 +12,7 @@ WITH staff AS (
   SELECT quo_user_id FROM metrics.csr_staff
   WHERE staff_name = $1 AND active AND is_csr AND quo_user_id IS NOT NULL
 ), activity AS (
-  SELECT day_ct, direction, quo_answered, is_voicemail_like, is_conversation, counterparty_hash
+  SELECT day_ct, direction, quo_answered, is_voicemail_like, is_conversation, counterparty_hash, customer_segment
   FROM metrics.v_csr_calls c
   WHERE day_ct BETWEEN $2::date AND $3::date AND is_customer_facing
     AND ((direction = 'outbound' AND openphone_user_id = (SELECT quo_user_id FROM staff))
@@ -24,11 +24,18 @@ SELECT to_char(d, 'YYYY-MM-DD') AS day,
        count(*) FILTER (WHERE direction = 'outbound' AND quo_answered AND NOT is_voicemail_like)::int AS answered,
        count(*) FILTER (WHERE direction = 'outbound' AND is_conversation)::int AS outbound_conversations,
        count(*) FILTER (WHERE direction = 'inbound')::int AS inbound_answered,
-       count(DISTINCT counterparty_hash)::int AS unique_customers
+       count(DISTINCT counterparty_hash)::int AS unique_customers,
+       count(*) FILTER (WHERE customer_segment = 'new_lead')::int AS new_lead_calls,
+       count(*) FILTER (WHERE customer_segment = 'existing_customer')::int AS existing_customer_calls,
+       (EXTRACT(ISODOW FROM d) IN (6, 7)) AS is_weekend,
+       (oc.closure_date IS NOT NULL) AS is_closed,
+       oc.label AS closure_label,
+       (EXTRACT(ISODOW FROM d) NOT IN (6, 7) AND oc.closure_date IS NULL) AS is_workday
 FROM generate_series($2::date::timestamp, $3::date::timestamp, interval '1 day') d
+LEFT JOIN metrics.office_closures oc ON oc.closure_date = d::date
 LEFT JOIN activity ON day_ct = d::date
 WHERE EXISTS (SELECT 1 FROM staff)
-GROUP BY d ORDER BY d`;
+GROUP BY d, oc.closure_date, oc.label ORDER BY d`;
 
 export type LizDailyCall = {
   day: string;
@@ -38,6 +45,12 @@ export type LizDailyCall = {
   outbound_conversations: number;
   inbound_answered: number;
   unique_customers: number;
+  new_lead_calls?: number;
+  existing_customer_calls?: number;
+  is_weekend?: boolean;
+  is_closed?: boolean;
+  closure_label?: string | null;
+  is_workday?: boolean;
 };
 
 /**
@@ -79,14 +92,23 @@ export function selectLizByDay(rows: LizDailyRow[], today: string): LizDailyCall
   const { from, to } = lizWeekWindow(today);
   return rows
     .filter((row) => (row.csr_name ?? LIZ_CSR_NAME) === LIZ_CSR_NAME && row.day >= from && row.day <= to)
-    .map((row) => ({
-      day: row.day,
-      calls: num(row.calls),
-      outbound: num(row.outbound),
-      outbound_conversations: num(row.outbound_conversations),
-      inbound_answered: num(row.inbound_answered),
-      unique_customers: num(row.unique_customers),
-    }))
+    .map((row) => {
+      const mapped: LizDailyCall = {
+        day: row.day,
+        calls: num(row.calls),
+        outbound: num(row.outbound),
+        outbound_conversations: num(row.outbound_conversations),
+        inbound_answered: num(row.inbound_answered),
+        unique_customers: num(row.unique_customers),
+      };
+      if (row.new_lead_calls !== undefined) mapped.new_lead_calls = num(row.new_lead_calls);
+      if (row.existing_customer_calls !== undefined) mapped.existing_customer_calls = num(row.existing_customer_calls);
+      if (row.is_weekend !== undefined) mapped.is_weekend = Boolean(row.is_weekend);
+      if (row.is_closed !== undefined) mapped.is_closed = Boolean(row.is_closed);
+      if (row.closure_label !== undefined) mapped.closure_label = row.closure_label;
+      if (row.is_workday !== undefined) mapped.is_workday = Boolean(row.is_workday);
+      return mapped;
+    })
     .sort((a, b) => a.day.localeCompare(b.day));
 }
 
@@ -130,7 +152,7 @@ const lizByDayCache = createLastGoodCache<LizDailyBundle>({
 });
 
 function keyFor(today: string): string {
-  return `liz-activity-v2:${today}`;
+  return `liz-activity-v3:${today}`;
 }
 
 export function getLizByDayCached(today: string = chicagoToday(), loader: (today: string) => Promise<LizDailyBundle> = loadLizByDay, mode: LastGoodMode = "swr"): Promise<LastGoodResult<LizDailyBundle>> {
