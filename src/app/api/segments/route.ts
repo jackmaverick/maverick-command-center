@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { type PeriodKey, getDateRange, isValidPeriodKey, toUnixSeconds } from "@/lib/dates";
@@ -51,7 +52,7 @@ function segWhere(paramIdx: number): string {
 
 // ── GET handler ──────────────────────────────────────────────────────────────
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
 
@@ -412,3 +413,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = cachedReport(["/api/segments?segment=real_estate&period=month", "/api/segments?segment=insurance&period=month", "/api/segments?segment=repairs&period=month"], 90, loadReport);

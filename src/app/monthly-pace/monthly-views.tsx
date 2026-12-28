@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { feedKey, readReport } from "@/lib/navigation-data";
 import { Delta, n1, shortDate } from "@/app/inbound-sales/weekly-views";
 import { addDays } from "@/lib/inbound-sales-weekly";
 import type { InboundMonthlyResponse, MetricId, MonthlyMetric, MonthlySource, RateBucket } from "@/lib/inbound-sales-monthly";
@@ -8,16 +10,12 @@ import type { InboundMonthlyResponse, MetricId, MonthlyMetric, MonthlySource, Ra
 export type MonthlyState = { status: "loading" } | { status: "error" } | { status: "ready"; data: InboundMonthlyResponse };
 
 export function useMonthlyData(): MonthlyState {
-  const [state, setState] = useState<MonthlyState>({ status: "loading" });
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/inbound-sales/monthly", { cache: "no-store" })
-      .then((res) => (res.ok ? (res.json() as Promise<InboundMonthlyResponse>) : Promise.reject(new Error(String(res.status)))))
-      .then((data) => !cancelled && setState({ status: "ready", data }))
-      .catch(() => !cancelled && setState({ status: "error" }));
-    return () => { cancelled = true; };
-  }, []);
-  return state;
+  const url = "/api/inbound-sales/monthly";
+  const { data, isError } = useQuery<InboundMonthlyResponse>({
+    queryKey: feedKey(url), queryFn: () => readReport(url), staleTime: 30_000, retry: false,
+  });
+  return data ? { status: "ready", data } : { status: isError ? "error" : "loading" };
+
 }
 
 const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];

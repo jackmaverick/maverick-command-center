@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getCtDateBounds, type PeriodKey, getDateRange, isValidPeriodKey, toUnixSeconds } from "@/lib/dates";
@@ -130,8 +131,9 @@ function prorateRecurringExpense(row: MarketingExpenseRow, rangeStart: Date, ran
 
 // ── GET handler ──────────────────────────────────────────────────────────────
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
+    let partial = false;
     const { searchParams } = new URL(request.url);
 
     // Parse & validate period
@@ -209,7 +211,7 @@ export async function GET(request: NextRequest) {
            AND send_date < $2::date
          GROUP BY channel`,
         [dateBounds.startDate, dateBounds.endDateExclusive]
-      ).catch(() => []),
+      ).catch(() => { partial = true; return []; }),
 
       query<CampaignCostRow>(
         `SELECT
@@ -219,7 +221,7 @@ export async function GET(request: NextRequest) {
          WHERE COALESCE(event_at, received_at, created_at) >= $1::timestamptz
            AND COALESCE(event_at, received_at, created_at) < $2::timestamptz`,
         [range.start.toISOString(), range.end.toISOString()]
-      ).catch(() => []),
+      ).catch(() => { partial = true; return []; }),
 
       query<MarketingExpenseRow>(
         `SELECT name, amount::text, frequency, start_date::text, end_date::text
@@ -228,7 +230,7 @@ export async function GET(request: NextRequest) {
            AND start_date < $2::date
            AND (end_date IS NULL OR end_date >= $1::date)`,
         [dateBounds.startDate, dateBounds.endDateExclusive]
-      ).catch(() => []),
+      ).catch(() => { partial = true; return []; }),
 
       query<{ amount: string }>(
         `SELECT COALESCE(SUM(amount), 0)::text AS amount
@@ -237,7 +239,7 @@ export async function GET(request: NextRequest) {
            AND expected_date >= $1::date
            AND expected_date < $2::date`,
         [dateBounds.startDate, dateBounds.endDateExclusive]
-      ).catch(() => [{ amount: "0" }]),
+      ).catch(() => { partial = true; return [{ amount: "0" }]; }),
     ]);
 
     // ── Build revenue lookup ─────────────────────────────────────────────
@@ -403,7 +405,7 @@ export async function GET(request: NextRequest) {
         byCloseRate: topByCloseRate,
       },
       insights,
-    });
+    }, partial ? { headers: { "X-Partial-Data": "costs" } } : undefined);
   } catch (error) {
     console.error("[Lead Sources API] Error:", error);
     return NextResponse.json(
@@ -519,3 +521,5 @@ function generateInsights(sources: SourcePerformance[]): string[] {
 
   return insights;
 }
+
+export const GET = cachedReport(["/api/lead-sources?period=month"], 90, loadReport);

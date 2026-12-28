@@ -179,12 +179,14 @@ export default function GrossProfitPage() {
     setCostForm({ store_name: "Home Depot", amount: "", description: "", purchase_date: "" });
     setAddCostJob(null);
     queryClient.invalidateQueries({ queryKey: ["gross-profit"] });
+    queryClient.invalidateQueries({ queryKey: ["gross-profit-overview"] });
     queryClient.invalidateQueries({ queryKey: ["retail-costs"] });
   };
 
   const handleDeleteCost = async (id: string) => {
     await fetch(`/api/gross-profit/retail-costs?id=${id}`, { method: "DELETE" });
     queryClient.invalidateQueries({ queryKey: ["gross-profit"] });
+    queryClient.invalidateQueries({ queryKey: ["gross-profit-overview"] });
     queryClient.invalidateQueries({ queryKey: ["retail-costs"] });
   };
 

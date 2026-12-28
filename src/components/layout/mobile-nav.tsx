@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { ReportLink } from "./report-link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -47,7 +47,7 @@ export function MobileNav({ open, onClose }: MobileNavProps) {
                     const isActive = isNavigationTabActive(pathname, tab.href);
                     return (
                       <li key={tab.href}>
-                        <Link
+                        <ReportLink
                           href={tab.href}
                           onClick={onClose}
                           className={cn(
@@ -58,7 +58,7 @@ export function MobileNav({ open, onClose }: MobileNavProps) {
                           )}
                         >
                           {tab.label}
-                        </Link>
+                        </ReportLink>
                       </li>
                     );
                   })}

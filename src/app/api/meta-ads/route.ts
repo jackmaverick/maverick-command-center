@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getCtDateBounds, getDateRange, isValidPeriodKey, toUnixSeconds, type PeriodKey } from "@/lib/dates";
@@ -41,7 +42,7 @@ interface SyncRow {
 const toNumber = (value: string | null | undefined) => Number(value || 0);
 const round = (value: number, decimals = 2) => Number(value.toFixed(decimals));
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   const periodParam = (new URL(request.url).searchParams.get("period") ?? "month") as PeriodKey;
   const period = isValidPeriodKey(periodParam) ? periodParam : "month";
   const range = getDateRange(period);
@@ -197,3 +198,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = cachedReport(["/api/meta-ads?period=month"], 90, loadReport);
