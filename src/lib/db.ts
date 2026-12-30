@@ -1,7 +1,7 @@
 import { Pool } from "pg";
 
 /** Default statement timeout for queryReadOnly (ms). */
-export const QUERY_READ_ONLY_TIMEOUT_MS = 50000;
+export const QUERY_READ_ONLY_TIMEOUT_MS = 25000;
 /** Pool client timeout (ms). Must stay at or above QUERY_READ_ONLY_TIMEOUT_MS. */
 export const POOL_QUERY_TIMEOUT_MS = 30000;
 /** Pool session statement_timeout (ms), same ceiling as POOL_QUERY_TIMEOUT_MS. */
@@ -60,16 +60,24 @@ export async function queryOne<T = Record<string, unknown>>(
  */
 export async function queryReadOnly<T = Record<string, unknown>>(text: string, params?: unknown[], timeoutMs = QUERY_READ_ONLY_TIMEOUT_MS): Promise<T[]> {
   const client = await getPool().connect();
+  // The pool only listens for errors on idle clients. A dropped connection
+  // during a transaction must fail this request without crashing the process.
+  let disconnected = false;
+  const onDisconnect = () => { disconnected = true; };
+  client.on("error", onDisconnect);
   try {
     await client.query("BEGIN READ ONLY");
-    await client.query(`SET LOCAL statement_timeout = ${Math.max(1000, Math.floor(timeoutMs))}`);
+    // Let Postgres cancel first so ROLLBACK can finish before the client timeout.
+    const limit = Math.min(QUERY_READ_ONLY_TIMEOUT_MS, Math.max(1000, Math.floor(timeoutMs)));
+    await client.query(`SET LOCAL statement_timeout = ${limit}`);
     const result = await client.query(text, params);
     await client.query("COMMIT");
     return result.rows as T[];
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    if (!disconnected) await client.query("ROLLBACK").catch(onDisconnect);
     throw error;
   } finally {
-    client.release();
+    client.off("error", onDisconnect);
+    client.release(disconnected);
   }
 }

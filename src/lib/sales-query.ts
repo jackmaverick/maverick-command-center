@@ -15,7 +15,7 @@ export const SALES_STATEMENT_TIMEOUT_MS = Math.max(
 function isTimeoutError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const err = error as { code?: string; message?: string; name?: string };
-  if (err.code === "57014") return true; // query_canceled
+  if (err.code === "57014" || err.code === "SALES_QUERY_TIMEOUT") return true;
   const msg = `${err.message ?? ""} ${err.name ?? ""}`.toLowerCase();
   return (
     msg.includes("timeout") ||
@@ -26,8 +26,8 @@ function isTimeoutError(error: unknown): boolean {
 
 /**
  * READ ONLY query for /sales routes with statement_timeout under the client
- * timeout. On a client-side timeout the pool connection is discarded so the
- * next checkout does not inherit a stuck session.
+ * timeout. On a client-side timeout or disconnect the pool connection is
+ * discarded so the next checkout does not inherit a stuck session.
  */
 export async function querySalesReadOnly<T = Record<string, unknown>>(
   text: string,
@@ -35,7 +35,13 @@ export async function querySalesReadOnly<T = Record<string, unknown>>(
   timeoutMs = SALES_STATEMENT_TIMEOUT_MS,
 ): Promise<T[]> {
   const client = await getPool().connect();
+  // The pool only listens for errors on idle clients. A dropped connection
+  // during a transaction must fail this request without crashing the process.
   let discard = false;
+  const onDisconnect = () => {
+    discard = true;
+  };
+  client.on("error", onDisconnect);
   try {
     await client.query("BEGIN READ ONLY");
     await client.query(
@@ -61,10 +67,11 @@ export async function querySalesReadOnly<T = Record<string, unknown>>(
     await client.query("COMMIT");
     return result.rows as T[];
   } catch (error) {
-    discard = isTimeoutError(error);
-    await client.query("ROLLBACK").catch(() => undefined);
+    if (isTimeoutError(error)) discard = true;
+    if (!discard) await client.query("ROLLBACK").catch(onDisconnect);
     throw error;
   } finally {
+    client.off("error", onDisconnect);
     client.release(discard);
   }
 }

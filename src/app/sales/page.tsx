@@ -33,6 +33,7 @@ import { PeriodSelector } from "@/components/layout/period-selector";
 import { ConversionFunnel } from "@/components/ConversionFunnel";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import { NsliAnalyticsSuite } from "@/components/sales/NsliAnalyticsSuite";
+import { RevenuePerEmployee } from "@/components/sales/RevenuePerEmployee";
 import { formatCurrency, formatPercent } from "@/lib/dates";
 import { updatedLabel } from "@/lib/format-updated";
 import { SEGMENTS, CHART_COLORS } from "@/lib/constants";
@@ -557,6 +558,7 @@ export default function SalesPage() {
       )}
 
       {/* ---- NSLI & True Gross suite (add-only; independent date windows) */}
+      <RevenuePerEmployee />
       <NsliAnalyticsSuite excludeWarranty />
 
       {/* ---- Section 3: Rep Leaderboard Table --------------------------- */}

@@ -361,7 +361,6 @@ type RawNsliViews = {
 const RAW_VIEWS_CACHE_KEY = "nsli-analytics:raw-views";
 
 async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
-  const TIMEOUT = 50_000;
 
   // Sequential — avoids simultaneous heavy view scans that cause statement_timeout
   const cohortRaw = await querySalesReadOnly<DbCohortRow>(
@@ -374,8 +373,6 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
        avg_job_size, gross_non_zero_sold_n, avg_gross_job_size
      FROM metrics.v_nsli_cohort_monthly
      ORDER BY month_start, record_type`,
-    [],
-    TIMEOUT,
   );
 
   const periodRaw = await querySalesReadOnly<DbPeriodRow>(
@@ -387,8 +384,6 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
        estimates_out_n, estimate_status_sent_n, non_zero_sold_n, avg_job_size
      FROM metrics.v_nsli_period_monthly
      ORDER BY month_start, record_type`,
-    [],
-    TIMEOUT,
   );
 
   const closeRaw = await querySalesReadOnly<DbCloseRow>(
@@ -402,8 +397,6 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
        estimates_out_n, non_zero_sold_n, avg_job_size
      FROM metrics.v_true_close_rate_monthly
      ORDER BY month_start, record_type`,
-    [],
-    TIMEOUT,
   );
 
   return { cohortRaw, periodRaw, closeRaw };

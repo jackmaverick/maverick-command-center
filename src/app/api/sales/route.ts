@@ -21,6 +21,7 @@ import {
   sectionErrorMessage,
 } from "@/lib/sales-query";
 import {
+  cachedReport,
   getReportLastGoodCache,
   salesReportCacheKey,
   type LastGoodMode,
@@ -343,7 +344,7 @@ async function loadSalesPayload(args: LoadArgs) {
   });
 }
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const requestedPeriod = searchParams.get("period") ?? "reference";
@@ -441,3 +442,10 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+/** Warm default This Month / This Week paths via #71 Runtime Cache; other URLs skip it. */
+export const GET = cachedReport(
+  ["/api/sales?period=month", "/api/sales?period=week"],
+  60,
+  loadReport,
+);
