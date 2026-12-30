@@ -8,6 +8,8 @@ const schema = z
       name: text,
       team: text,
       reports: text,
+      access: text,
+      reference: text,
       systems: text,
       sop: text,
       goal: text,
@@ -28,13 +30,15 @@ const schema = z
 export type Guide = z.infer<typeof schema>[number];
 
 // This repository is public. The reviewed catalog stays in server configuration.
-export function parseGuides(raw: string | undefined): Guide[] {
-  if (!raw) return [];
+export function parseCatalog(raw: string | undefined) {
+  if (!raw) return { guides: [], editing: [] };
   try {
-    return schema.parse(JSON.parse(raw));
+    return z
+      .object({ guides: schema, editing: z.array(text).min(1) })
+      .parse(JSON.parse(raw));
   } catch {
     throw new Error("Invalid shared bot catalog");
   }
 }
 
-export const guides = parseGuides(process.env.SHARED_BOT_GUIDES);
+export const { guides, editing } = parseCatalog(process.env.SHARED_BOT_GUIDES);

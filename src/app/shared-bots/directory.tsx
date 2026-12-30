@@ -4,9 +4,6 @@ import { useState } from "react";
 import {
   ArrowUpRight,
   Search,
-  ArrowRight,
-  ArrowDown,
-  Workflow,
   BookOpen,
   Users,
   Layers,
@@ -16,6 +13,8 @@ import {
   Settings2,
   Compass,
 } from "lucide-react";
+import Handoff from "./handoff";
+import Editing from "./editing";
 import type { Guide } from "./guides";
 
 type Entry = Pick<
@@ -24,6 +23,7 @@ type Entry = Pick<
   | "name"
   | "goal"
   | "team"
+  | "access"
   | "reports"
   | "systems"
   | "sop"
@@ -39,24 +39,21 @@ const departments = {
   Systems: Settings2,
   Leadership: Compass,
 };
-const walkthrough = [
-  ["sold-job-team", "Scope", "What was sold?"],
-  ["colors-bot", "Selections", "What was chosen?"],
-  ["work-orders", "Crew", "What gets installed?"],
-  ["materials-orders-manager", "Materials", "What gets ordered?"],
-  ["production-lead", "Readiness", "What’s still open?"],
-];
-
-export default function Directory({ bots }: { bots: Entry[] }) {
-  const steps = walkthrough.filter(([slug]) =>
-    bots.some((bot) => bot.slug === slug),
-  );
+export default function Directory({
+  bots,
+  editing,
+}: {
+  bots: Entry[];
+  editing: string[];
+}) {
+  const [access, setAccess] = useState("All access");
   const [team, setTeam] = useState("All teams");
   const [query, setQuery] = useState("");
   const [recent, setRecent] = useState(false);
   const terms = query.toLowerCase().trim().split(/\s+/);
   const visible = bots.filter(
     (bot) =>
+      (access === "All access" || access === bot.access) &&
       (team === "All teams" || team === bot.team) &&
       terms.every((term) =>
         Object.values(bot).join(" ").toLowerCase().includes(term),
@@ -82,57 +79,8 @@ export default function Directory({ bots }: { bots: Entry[] }) {
           result.
         </p>
       </header>
-      {steps.length === walkthrough.length && (
-        <section className="rounded-2xl border border-teal-800/70 bg-gradient-to-br from-teal-950/70 to-[#111923] p-5">
-          <h2 className="flex items-center gap-2 text-lg font-semibold">
-            <Workflow className="text-teal-300" /> Follow a sold job
-          </h2>
-          <p className="mt-1 text-sm text-slate-300">
-            Explore each role in a new tab. Crew and material checks can happen
-            in parallel.
-          </p>
-          <ol className="my-5 flex flex-col gap-1 xl:flex-row">
-            {steps.map(([slug, label, question], i) => (
-              <li
-                key={slug}
-                className="flex min-w-0 flex-1 flex-col items-center gap-1 xl:flex-row"
-              >
-                <a
-                  href={`/shared-bots/${slug}`}
-                  target="_blank"
-                  rel="noopener"
-                  className="w-full flex-1 rounded-xl border border-teal-800 bg-[#0e2026] p-3 hover:border-teal-300 xl:self-stretch"
-                >
-                  <div className="flex items-center gap-2 text-sm font-medium text-teal-200">
-                    <span className="font-mono text-xs">0{i + 1}</span>
-                    {label}
-                    <ArrowUpRight size={14} className="ml-auto" />
-                  </div>
-                  <p className="mt-1 text-sm">{question}</p>
-                </a>
-                {i < steps.length - 1 && (
-                  <>
-                    <ArrowRight
-                      aria-hidden
-                      size={15}
-                      className="hidden shrink-0 text-teal-400 xl:block"
-                    />
-                    <ArrowDown
-                      aria-hidden
-                      size={15}
-                      className="text-teal-400 xl:hidden"
-                    />
-                  </>
-                )}
-              </li>
-            ))}
-          </ol>
-          <p className="text-sm text-teal-100">
-            If a check fails, return it to the responsible role. The sender
-            tracks it until someone accepts it, then verifies the fix.
-          </p>
-        </section>
-      )}
+      <Handoff bots={bots} />
+      <Editing notes={editing} />
       <section>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold" aria-live="polite">
@@ -162,6 +110,18 @@ export default function Directory({ bots }: { bots: Entry[] }) {
               {["All teams", ...new Set(bots.map((bot) => bot.team))].map(
                 (t) => (
                   <option key={t}>{t}</option>
+                ),
+              )}
+            </select>
+            <select
+              aria-label="Filter by access evidence"
+              className="max-w-full rounded-lg border border-slate-700 bg-[#161b22] px-3 py-2 text-sm"
+              value={access}
+              onChange={(e) => setAccess(e.target.value)}
+            >
+              {["All access", ...new Set(bots.map((b) => b.access))].map(
+                (label) => (
+                  <option key={label}>{label}</option>
                 ),
               )}
             </select>
@@ -204,6 +164,8 @@ export default function Directory({ bots }: { bots: Entry[] }) {
                   {bot.goal}
                 </p>
                 <dl className="mt-auto grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 border-t border-slate-700/70 pt-4 text-sm">
+                  <dt className="text-slate-400">Access evidence</dt>
+                  <dd>{bot.access}</dd>
                   <dt className="text-slate-400">Systems</dt>
                   <dd>{bot.systems}</dd>
                   <dt className="text-slate-400">SOP topic</dt>
@@ -225,6 +187,7 @@ export default function Directory({ bots }: { bots: Entry[] }) {
             className="text-teal-300 underline"
             onClick={() => {
               setQuery("");
+              setAccess("All access");
               setTeam("All teams");
             }}
           >

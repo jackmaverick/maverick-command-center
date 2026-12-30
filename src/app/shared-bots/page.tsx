@@ -1,5 +1,5 @@
 import Directory from "./directory";
-import { guides } from "./guides";
+import { guides, editing } from "./guides";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Shared Bots · Maverick" };
@@ -14,6 +14,7 @@ export default function SharedBots() {
     );
   return (
     <Directory
+      editing={editing}
       bots={guides.map(
         ({
           slug,
@@ -21,6 +22,7 @@ export default function SharedBots() {
           goal,
           team,
           reports,
+          access,
           systems,
           sop,
           date,
@@ -32,6 +34,7 @@ export default function SharedBots() {
           goal,
           team,
           reports,
+          access,
           systems,
           sop,
           date,
