@@ -85,6 +85,7 @@ export const navigationGroups: NavigationGroup[] = [
       { href: "/settings", label: "Settings" },
       { href: "/loop-health", label: "Loop Health" },
       { href: "/agents", label: "Agents" },
+      { href: "/shared-bots", label: "Shared Bots" },
       { href: "/financial/reconciliation", label: "Data Health · Reconciliation" },
       { href: "/revenue", label: "Data Health · Revenue Audit" },
       { href: "/due-dates", label: "Data Health · Due Dates" },
