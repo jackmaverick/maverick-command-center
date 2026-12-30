@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { query, queryReadOnly } from "@/lib/db";
 import { getDateRange, isValidPeriodKey, type PeriodKey } from "@/lib/dates";
 import { SEGMENT_SQL, segmentWhereClause } from "@/lib/segment";
 import { TRADE_CF_YES_VALUES } from "@/lib/constants";
@@ -7,9 +6,26 @@ import type { Segment, TradeFilter } from "@/lib/constants";
 import {
   SIGNED_ESTIMATE_AT_SQL,
   SIGNED_ESTIMATE_WHERE_SQL,
-  resolveCloseRateMonth,
+  resolveCloseRateWindow,
 } from "@/lib/sales-period";
-import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
+import {
+  buildSalesPayload,
+  type CloseRateRow,
+  type RepCoreSegmentRow,
+  type RepSignedRow,
+  type SalesSectionErrors,
+} from "@/lib/sales-payload";
+import {
+  mapWithConcurrency,
+  querySalesReadOnly,
+  sectionErrorMessage,
+} from "@/lib/sales-query";
+import {
+  getReportLastGoodCache,
+  salesReportCacheKey,
+  type LastGoodMode,
+} from "@/lib/report-cache";
+import { wantsFresh } from "@/lib/fresh-query";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -52,44 +68,16 @@ const SIGNED_EST_LATERAL = `
   ) signed_est ON true
 `;
 
-type RepCoreRow = {
-  rep_id: string;
-  rep_name: string;
-  total_jobs: string;
-  sold_jobs: string;
-  lost_jobs: string;
-  fallback_jobs: string;
-  avg_cycle_days: string | null;
-  cycle_sample_n: string;
-};
-
-type RepSignedRow = {
-  rep_id: string;
-  rep_name: string;
-  signed_count: string;
-  signed_total: string;
-};
-
-type RepSegmentRow = {
-  rep_id: string;
-  segment: Segment;
-  total_jobs: string;
-  sold_jobs: string;
-};
-
-type SameMonthCloseRow = {
-  clean_leads: string;
-  same_month_net_sold: string;
-};
-
-type ProtectedCloseRow = {
-  held_n: string;
-  held_sold_n: string;
-  protected_close_rate_pct: string | null;
-  true_gross_close_rate_pct: string | null;
-  net_sold_n: string;
-  clean_leads: string;
-};
+const salesCache = getReportLastGoodCache<ReturnType<typeof buildSalesPayload>>(
+  "sales",
+  {
+    onRefreshError: (error) =>
+      console.error(
+        "[sales] background refresh",
+        error instanceof Error ? error.message : error,
+      ),
+  },
+);
 
 function buildTradeFilter(trade: TradeFilter): string {
   if (trade === "all") return "";
@@ -97,7 +85,7 @@ function buildTradeFilter(trade: TradeFilter): string {
     return `AND (${Object.entries(TRADE_CF_YES_VALUES)
       .map(
         ([field, yesValue]) =>
-          `j.${field} IS DISTINCT FROM '${yesValue.replace(/'/g, "''")}'`
+          `j.${field} IS DISTINCT FROM '${yesValue.replace(/'/g, "''")}'`,
       )
       .join(" AND ")})`;
   }
@@ -113,12 +101,246 @@ function buildTradeFilter(trade: TradeFilter): string {
     : "";
 }
 
-function round1(value: number): number {
-  return Math.round(value * 10) / 10;
-}
+type LoadArgs = {
+  period: PeriodKey;
+  segment: Segment | null;
+  repJnid: string | null;
+  trade: TradeFilter;
+};
 
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
+async function loadSalesPayload(args: LoadArgs) {
+  const { period, segment, repJnid, trade } = args;
+  const range = getDateRange(period);
+  const window = resolveCloseRateWindow(period);
+
+  const jobPeriodConditions = [
+    `EXISTS (
+       SELECT 1
+       FROM public.estimates estimate
+       WHERE estimate.job_jnid = sales_job.job_jnid
+         AND ${SIGNED_ESTIMATE_WHERE_SQL}
+         AND ${SIGNED_ESTIMATE_AT_SQL} >= $1::timestamptz
+         AND ${SIGNED_ESTIMATE_AT_SQL} < $2::timestamptz
+     )`,
+    EXCLUDED_REP_NAMES_SQL,
+    EXCLUDE_WARRANTY_SQL,
+  ];
+  const params: unknown[] = [
+    range.start.toISOString(),
+    range.end.toISOString(),
+  ];
+  let index = 3;
+
+  if (segment) {
+    jobPeriodConditions.push(segmentWhereClause(index));
+    params.push(segment);
+    index++;
+  }
+  if (repJnid === "unassigned") {
+    jobPeriodConditions.push("sales_job.sales_rep_jnid IS NULL");
+  } else if (repJnid) {
+    jobPeriodConditions.push(`sales_job.sales_rep_jnid = $${index}`);
+    params.push(repJnid);
+    index++;
+  }
+
+  const tradeFilter = buildTradeFilter(trade);
+  if (tradeFilter) {
+    jobPeriodConditions.push(tradeFilter.replace(/^AND /, ""));
+  }
+  const where = jobPeriodConditions.join(" AND ");
+
+  const signedWhereParts = [
+    SIGNED_ESTIMATE_WHERE_SQL,
+    `${SIGNED_ESTIMATE_AT_SQL} >= $1::timestamptz`,
+    `${SIGNED_ESTIMATE_AT_SQL} < $2::timestamptz`,
+    EXCLUDED_ESTIMATE_REP_NAMES_SQL,
+    EXCLUDE_WARRANTY_SQL,
+  ];
+  const signedQueryParams: unknown[] = [
+    range.start.toISOString(),
+    range.end.toISOString(),
+  ];
+  let sIdx = 3;
+  const signedJobJoin =
+    "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
+  if (segment) {
+    signedWhereParts.push(segmentWhereClause(sIdx));
+    signedQueryParams.push(segment);
+    sIdx++;
+  }
+  if (repJnid === "unassigned") {
+    signedWhereParts.push("estimate.sales_rep_jnid IS NULL");
+  } else if (repJnid) {
+    signedWhereParts.push(`estimate.sales_rep_jnid = $${sIdx}`);
+    signedQueryParams.push(repJnid);
+    sIdx++;
+  }
+  if (tradeFilter) {
+    signedWhereParts.push(tradeFilter.replace(/^AND /, ""));
+  }
+  const signedWhere = signedWhereParts.join(" AND ");
+
+  // Combined core + segment: one scan of v_sales_metrics_jobs, aggregated in JS.
+  const coreSegmentSql = `SELECT
+       COALESCE(sales_job.sales_rep_jnid, 'unassigned') AS rep_id,
+       MAX(sales_job.sales_rep_name) AS rep_name,
+       (${SEGMENT_SQL})::text AS segment,
+       COUNT(*)::text AS total_jobs,
+       COUNT(*) FILTER (WHERE sales_job.sold)::text AS sold_jobs,
+       COUNT(*) FILTER (WHERE sales_job.closed_lost)::text AS lost_jobs,
+       COUNT(*) FILTER (
+         WHERE sales_job.rep_source IN ('estimate_rep', 'job_owner')
+       )::text AS fallback_jobs,
+       COALESCE(SUM(${CYCLE_DAYS_EXPR}) FILTER (WHERE ${CYCLE_VALID_SQL}), 0)::text
+         AS cycle_days_sum,
+       COUNT(*) FILTER (WHERE ${CYCLE_VALID_SQL})::text AS cycle_sample_n
+     FROM metrics.v_sales_metrics_jobs sales_job
+     JOIN metrics.v_jobs_clean j ON j.jnid = sales_job.job_jnid
+     ${SIGNED_EST_LATERAL}
+     WHERE ${where}
+     GROUP BY
+       COALESCE(sales_job.sales_rep_jnid, 'unassigned'),
+       segment
+     ORDER BY MAX(sales_job.sales_rep_name)`;
+
+  const signedSql = `SELECT
+       COALESCE(estimate.sales_rep_jnid, 'unassigned') AS rep_id,
+       MAX(estimate.sales_rep_name) AS rep_name,
+       COUNT(*)::text AS signed_count,
+       COALESCE(SUM(estimate.total), 0)::text AS signed_total
+     FROM public.estimates estimate
+     ${signedJobJoin}
+     WHERE ${signedWhere}
+     GROUP BY COALESCE(estimate.sales_rep_jnid, 'unassigned')`;
+
+  // True gross (same-window) + Protected (first-held in window) in one round-trip.
+  // Warranty excluded. Weeks/months use the selected period bounds (CT dates).
+  const closeRateSql = `WITH bounds AS (
+       SELECT $1::date AS start_date, $2::date AS end_date_exclusive
+     ),
+     leads AS (
+       SELECT COUNT(*)::int AS clean_leads
+       FROM metrics.v_csr_clean_leads l
+       CROSS JOIN bounds b
+       WHERE l.created_ct >= b.start_date
+         AND l.created_ct < b.end_date_exclusive
+         AND COALESCE(l.record_type_name, '') <> 'Warranty'
+     ),
+     same_period_sold AS (
+       SELECT COUNT(*)::int AS same_period_net_sold
+       FROM metrics.v_csr_sold_jobs s
+       JOIN metrics.v_csr_clean_leads l ON l.job_jnid = s.job_jnid
+       CROSS JOIN bounds b
+       WHERE NOT COALESCE(s.canceled, false)
+         AND COALESCE(l.record_type_name, '') <> 'Warranty'
+         AND l.created_ct >= b.start_date
+         AND l.created_ct < b.end_date_exclusive
+         AND (s.sold_at AT TIME ZONE 'America/Chicago')::date >= b.start_date
+         AND (s.sold_at AT TIME ZONE 'America/Chicago')::date < b.end_date_exclusive
+     ),
+     held AS (
+       SELECT
+         COUNT(*)::int AS held_n,
+         COUNT(*) FILTER (WHERE h.sold_now)::int AS held_sold_n
+       FROM metrics.v_csr_appts_held h
+       CROSS JOIN bounds b
+       WHERE h.held
+         AND h.is_first_held_week
+         AND (h.first_scheduled_at AT TIME ZONE 'America/Chicago')::date >= b.start_date
+         AND (h.first_scheduled_at AT TIME ZONE 'America/Chicago')::date < b.end_date_exclusive
+         AND COALESCE(h.record_type_name, '') <> 'Warranty'
+     )
+     SELECT
+       l.clean_leads::text AS clean_leads,
+       s.same_period_net_sold::text AS same_period_net_sold,
+       h.held_n::text AS held_n,
+       h.held_sold_n::text AS held_sold_n
+     FROM leads l
+     CROSS JOIN same_period_sold s
+     CROSS JOIN held h`;
+
+  type SectionKey = "reps" | "signed" | "closeRates";
+  const tasks: Array<{
+    key: SectionKey;
+    run: () => Promise<unknown>;
+  }> = [
+    {
+      key: "reps",
+      run: () =>
+        querySalesReadOnly<RepCoreSegmentRow>(coreSegmentSql, params),
+    },
+    {
+      key: "signed",
+      run: () =>
+        querySalesReadOnly<RepSignedRow>(signedSql, signedQueryParams),
+    },
+    {
+      key: "closeRates",
+      run: () =>
+        querySalesReadOnly<CloseRateRow>(closeRateSql, [
+          window.startDate,
+          window.endDateExclusive,
+        ]),
+    },
+  ];
+
+  // Cap concurrent heavy scans so a cold pool is not hit with three at once.
+  const settled = await mapWithConcurrency(tasks, 2, (task) => task.run());
+
+  const sectionErrors: SalesSectionErrors = {};
+  let coreSegmentRows: RepCoreSegmentRow[] | null = null;
+  let signedRows: RepSignedRow[] | null = null;
+  let closeRateRow: CloseRateRow | null = null;
+
+  settled.forEach((result, i) => {
+    const key = tasks[i].key;
+    if (result.status === "fulfilled") {
+      if (key === "reps") {
+        coreSegmentRows = result.value as RepCoreSegmentRow[];
+      } else if (key === "signed") {
+        signedRows = result.value as RepSignedRow[];
+      } else {
+        const rows = result.value as CloseRateRow[];
+        closeRateRow = rows[0] ?? {
+          clean_leads: "0",
+          same_period_net_sold: "0",
+          held_n: "0",
+          held_sold_n: "0",
+        };
+      }
+    } else {
+      const message = sectionErrorMessage(result.reason);
+      console.error(`[sales] section ${key} failed:`, message);
+      sectionErrors[key] = message;
+    }
+  });
+
+  // If every heavy section failed, surface as a route error (nothing to cache).
+  if (
+    coreSegmentRows == null &&
+    signedRows == null &&
+    closeRateRow == null
+  ) {
+    throw new Error(
+      sectionErrors.reps ||
+        sectionErrors.signed ||
+        sectionErrors.closeRates ||
+        "Sales queries failed",
+    );
+  }
+
+  return buildSalesPayload({
+    period,
+    range,
+    filters: { segment, rep: repJnid, trade },
+    window,
+    coreSegmentRows,
+    signedRows,
+    closeRateRow,
+    sectionErrors,
+    generatedAt: new Date().toISOString(),
+  });
 }
 
 export async function GET(request: NextRequest) {
@@ -136,7 +358,7 @@ export async function GET(request: NextRequest) {
       tradeParam === "1" || tradeParam === "true"
         ? "roof"
         : ["all", "none", "roof", "gutters", "windows"].includes(
-              tradeParam || ""
+              tradeParam || "",
             )
           ? (tradeParam as TradeFilter)
           : "all";
@@ -145,363 +367,77 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Invalid segment" }, { status: 400 });
     }
 
-    const range = getDateRange(period);
-    const closeMonth = resolveCloseRateMonth(period);
-    const cacheKey = `sales:${period}:${segment ?? ""}:${repJnid ?? ""}:${trade}`;
-
-    // Jobs enter the period when they have a signed estimate in-window
-    // (accrual / contract-signed basis), not by job created_at or invoice date.
-    // Warranty is excluded from /sales by Jack's standing rule.
-    const jobPeriodConditions = [
-      `EXISTS (
-         SELECT 1
-         FROM public.estimates estimate
-         WHERE estimate.job_jnid = sales_job.job_jnid
-           AND ${SIGNED_ESTIMATE_WHERE_SQL}
-           AND ${SIGNED_ESTIMATE_AT_SQL} >= $1::timestamptz
-           AND ${SIGNED_ESTIMATE_AT_SQL} < $2::timestamptz
-       )`,
-      EXCLUDED_REP_NAMES_SQL,
-      EXCLUDE_WARRANTY_SQL,
-    ];
-    const params: unknown[] = [
-      range.start.toISOString(),
-      range.end.toISOString(),
-    ];
-    let index = 3;
-
-    if (segment) {
-      jobPeriodConditions.push(segmentWhereClause(index));
-      params.push(segment);
-      index++;
-    }
-    if (repJnid === "unassigned") {
-      jobPeriodConditions.push("sales_job.sales_rep_jnid IS NULL");
-    } else if (repJnid) {
-      jobPeriodConditions.push(`sales_job.sales_rep_jnid = $${index}`);
-      params.push(repJnid);
-      index++;
-    }
-
-    const tradeFilter = buildTradeFilter(trade);
-    if (tradeFilter) {
-      jobPeriodConditions.push(tradeFilter.replace(/^AND /, ""));
-    }
-    const where = jobPeriodConditions.join(" AND ");
-
-    const signedWhereParts = [
-      SIGNED_ESTIMATE_WHERE_SQL,
-      `${SIGNED_ESTIMATE_AT_SQL} >= $1::timestamptz`,
-      `${SIGNED_ESTIMATE_AT_SQL} < $2::timestamptz`,
-      EXCLUDED_ESTIMATE_REP_NAMES_SQL,
-    ];
-    const signedQueryParams: unknown[] = [
-      range.start.toISOString(),
-      range.end.toISOString(),
-    ];
-    let sIdx = 3;
-    // Always join v_jobs_clean so we can apply the Warranty exclusion.
-    let signedJobJoin = "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
-    signedWhereParts.push(EXCLUDE_WARRANTY_SQL);
-    if (segment) {
-      signedWhereParts.push(segmentWhereClause(sIdx));
-      signedQueryParams.push(segment);
-      sIdx++;
-    }
-    if (repJnid === "unassigned") {
-      signedWhereParts.push("estimate.sales_rep_jnid IS NULL");
-    } else if (repJnid) {
-      signedWhereParts.push(`estimate.sales_rep_jnid = $${sIdx}`);
-      signedQueryParams.push(repJnid);
-      sIdx++;
-    }
-    if (tradeFilter) {
-      signedWhereParts.push(tradeFilter.replace(/^AND /, ""));
-    }
-    const signedWhere = signedWhereParts.join(" AND ");
-
-    const payload = await withServerCache(cacheKey, DEFAULT_TTL_MS, async () => {
-    const [
-      coreRows,
-      signedRows,
-      segmentRows,
-      sameMonthRows,
-      protectedRows,
-    ] = await Promise.all([
-      query<RepCoreRow>(
-        `SELECT
-           COALESCE(sales_job.sales_rep_jnid, 'unassigned') AS rep_id,
-           MAX(sales_job.sales_rep_name) AS rep_name,
-           COUNT(*)::text AS total_jobs,
-           COUNT(*) FILTER (WHERE sales_job.sold)::text AS sold_jobs,
-           COUNT(*) FILTER (WHERE sales_job.closed_lost)::text AS lost_jobs,
-           COUNT(*) FILTER (
-             WHERE sales_job.rep_source IN ('estimate_rep', 'job_owner')
-           )::text AS fallback_jobs,
-           ROUND(AVG(${CYCLE_DAYS_EXPR}) FILTER (WHERE ${CYCLE_VALID_SQL})::numeric, 1)::text
-             AS avg_cycle_days,
-           COUNT(*) FILTER (WHERE ${CYCLE_VALID_SQL})::text AS cycle_sample_n
-         FROM metrics.v_sales_metrics_jobs sales_job
-         JOIN metrics.v_jobs_clean j ON j.jnid = sales_job.job_jnid
-         ${SIGNED_EST_LATERAL}
-         WHERE ${where}
-         GROUP BY COALESCE(sales_job.sales_rep_jnid, 'unassigned')
-         ORDER BY MAX(sales_job.sales_rep_name)`,
-        params
-      ),
-      query<RepSignedRow>(
-        `SELECT
-           COALESCE(estimate.sales_rep_jnid, 'unassigned') AS rep_id,
-           MAX(estimate.sales_rep_name) AS rep_name,
-           COUNT(*)::text AS signed_count,
-           COALESCE(SUM(estimate.total), 0)::text AS signed_total
-         FROM public.estimates estimate
-         ${signedJobJoin}
-         WHERE ${signedWhere}
-         GROUP BY COALESCE(estimate.sales_rep_jnid, 'unassigned')`,
-        signedQueryParams
-      ),
-      query<RepSegmentRow>(
-        `SELECT
-           COALESCE(sales_job.sales_rep_jnid, 'unassigned') AS rep_id,
-           (${SEGMENT_SQL})::text AS segment,
-           COUNT(*)::text AS total_jobs,
-           COUNT(*) FILTER (WHERE sales_job.sold)::text AS sold_jobs
-         FROM metrics.v_sales_metrics_jobs sales_job
-         JOIN metrics.v_jobs_clean j ON j.jnid = sales_job.job_jnid
-         WHERE ${where}
-         GROUP BY
-           COALESCE(sales_job.sales_rep_jnid, 'unassigned'),
-           segment`,
-        params
-      ),
-      // Same-month Monthly Close Rate (company-wide, not rep-scoped).
-      // Warranty excluded by standing rule.
-      queryReadOnly<SameMonthCloseRow>(
-        `WITH bounds AS (
-           SELECT $1::date AS month_start, $2::date AS month_end_exclusive
-         ),
-         leads AS (
-           SELECT COUNT(*)::int AS clean_leads
-           FROM metrics.v_csr_clean_leads l
-           CROSS JOIN bounds b
-           WHERE l.created_ct >= b.month_start
-             AND l.created_ct < b.month_end_exclusive
-             AND COALESCE(l.record_type_name, '') <> 'Warranty'
-         ),
-         same_month_sold AS (
-           SELECT COUNT(*)::int AS same_month_net_sold
-           FROM metrics.v_csr_sold_jobs s
-           JOIN metrics.v_csr_clean_leads l ON l.job_jnid = s.job_jnid
-           CROSS JOIN bounds b
-           WHERE NOT COALESCE(s.canceled, false)
-             AND COALESCE(l.record_type_name, '') <> 'Warranty'
-             AND l.created_ct >= b.month_start
-             AND l.created_ct < b.month_end_exclusive
-             AND date_trunc(
-                   'month',
-                   (s.sold_at AT TIME ZONE 'America/Chicago')::date
-                 )::date = b.month_start
-         )
-         SELECT
-           l.clean_leads::text AS clean_leads,
-           s.same_month_net_sold::text AS same_month_net_sold
-         FROM leads l
-         CROSS JOIN same_month_sold s`,
-        [closeMonth.monthStart, closeMonth.monthEndExclusive]
-      ),
-      // Protected & lifetime true-gross close rate — sum across non-Warranty record types
-      // rather than reading the pre-rolled 'ALL' row (which includes Warranty).
-      queryReadOnly<ProtectedCloseRow>(
-        `SELECT
-           SUM(held_n)::text AS held_n,
-           SUM(held_sold_n)::text AS held_sold_n,
-           CASE
-             WHEN SUM(held_n) > 0
-             THEN ROUND(SUM(held_sold_n)::numeric / SUM(held_n) * 100, 1)::text
-             ELSE NULL
-           END AS protected_close_rate_pct,
-           CASE
-             WHEN SUM(clean_leads) > 0
-             THEN ROUND(SUM(net_sold_n)::numeric / SUM(clean_leads) * 100, 1)::text
-             ELSE NULL
-           END AS true_gross_close_rate_pct,
-           SUM(net_sold_n)::text AS net_sold_n,
-           SUM(clean_leads)::text AS clean_leads
-         FROM metrics.v_true_close_rate_monthly
-         WHERE record_type NOT IN ('ALL', 'Warranty')
-           AND month_start = $1::date`,
-        [closeMonth.monthStart]
-      ),
-    ]);
-
-    const signedByRep = new Map(
-      signedRows.map((row) => [
-        row.rep_id,
-        {
-          count: parseInt(row.signed_count, 10) || 0,
-          total: parseFloat(row.signed_total) || 0,
-          name: row.rep_name,
-        },
-      ])
-    );
-    const coreByRep = new Map(coreRows.map((row) => [row.rep_id, row]));
-    const segmentByRep = new Map<string, Record<string, number>>();
-    for (const row of segmentRows) {
-      const rates = segmentByRep.get(row.rep_id) ?? {};
-      const total = parseInt(row.total_jobs, 10) || 0;
-      const sold = parseInt(row.sold_jobs, 10) || 0;
-      rates[row.segment] = total > 0 ? round1((sold / total) * 100) : 0;
-      segmentByRep.set(row.rep_id, rates);
-    }
-
-    const repIds = new Set([
-      ...coreRows.map((row) => row.rep_id),
-      ...signedRows.map((row) => row.rep_id),
-    ]);
-    const reps = Array.from(repIds).map((repId) => {
-      const row = coreByRep.get(repId);
-      const signed = signedByRep.get(repId);
-      const totalJobs = parseInt(row?.total_jobs ?? "0", 10) || 0;
-      const wonJobs = parseInt(row?.sold_jobs ?? "0", 10) || 0;
-      const cycleSampleN = parseInt(row?.cycle_sample_n ?? "0", 10) || 0;
-      const avgCycleDays =
-        cycleSampleN > 0 && row?.avg_cycle_days != null
-          ? round1(parseFloat(row.avg_cycle_days) || 0)
-          : null;
-
-      return {
-        repId,
-        repName: row?.rep_name ?? signed?.name ?? "Unassigned",
-        totalJobs,
-        wonJobs,
-        lostJobs: parseInt(row?.lost_jobs ?? "0", 10) || 0,
-        closeRate: totalJobs > 0 ? round1((wonJobs / totalJobs) * 100) : 0,
-        segmentCloseRates: segmentByRep.get(repId) ?? {},
-        // Keep `revenue` key for existing UI/sort; value is signed-estimate $.
-        revenue: round2(signed?.total ?? 0),
-        estimatesSignedCount: signed?.count ?? 0,
-        estimatesSignedTotal: round2(signed?.total ?? 0),
-        avgCycleDays,
-        cycleSampleN,
-        fallbackAssignments: parseInt(row?.fallback_jobs ?? "0", 10) || 0,
-        statusConversions: [],
-        followUpMetrics: {
-          avgAfterEstimate: 0,
-          avgAfterAppointment: 0,
-          jobsWithZeroFollowUp: 0,
-        },
-        timeBetweenStatuses: [],
-      };
+    const cacheKey = salesReportCacheKey({
+      route: "sales",
+      period,
+      filters: { segment, rep: repJnid, trade },
+      excludeWarranty: true,
     });
+    const mode: LastGoodMode = wantsFresh(request) ? "fresh" : "swr";
 
-    reps.sort((a, b) => b.estimatesSignedTotal - a.estimatesSignedTotal);
-
-    const totalJobs = reps.reduce((sum, rep) => sum + rep.totalJobs, 0);
-    const totalWon = reps.reduce((sum, rep) => sum + rep.wonJobs, 0);
-    const totalEstimatesSignedCount = reps.reduce(
-      (sum, rep) => sum + rep.estimatesSignedCount,
-      0
-    );
-    const totalEstimatesSignedTotal = round2(
-      reps.reduce((sum, rep) => sum + rep.estimatesSignedTotal, 0)
-    );
-
-    // Weighted top-level cycle average across reps with valid samples.
-    let cycleWeightedSum = 0;
-    let cycleSampleN = 0;
-    for (const rep of reps) {
-      if (rep.avgCycleDays != null && rep.cycleSampleN > 0) {
-        cycleWeightedSum += rep.avgCycleDays * rep.cycleSampleN;
-        cycleSampleN += rep.cycleSampleN;
+    // Only complete payloads enter last-good cache. Partial section failures
+    // still return 200 to the client but never overwrite a good entry.
+    const loadComplete = async () => {
+      const payload = await loadSalesPayload({
+        period,
+        segment,
+        repJnid,
+        trade,
+      });
+      if (payload.sectionErrors) {
+        const partial = new Error("partial sales payload") as Error & {
+          partial: typeof payload;
+        };
+        partial.partial = payload;
+        throw partial;
       }
-    }
-    const avgCycleTimeDays =
-      cycleSampleN > 0 ? round1(cycleWeightedSum / cycleSampleN) : null;
+      return payload;
+    };
 
-    const sameMonth = sameMonthRows[0];
-    const cleanLeads = parseInt(sameMonth?.clean_leads ?? "0", 10) || 0;
-    const sameMonthNetSold =
-      parseInt(sameMonth?.same_month_net_sold ?? "0", 10) || 0;
-    const monthlyCloseRate =
-      cleanLeads > 0 ? round1((sameMonthNetSold / cleanLeads) * 100) : 0;
-
-    const protectedRow = protectedRows[0];
-    const heldN = parseInt(protectedRow?.held_n ?? "0", 10) || 0;
-    const heldSoldN = parseInt(protectedRow?.held_sold_n ?? "0", 10) || 0;
-    const protectedCloseRate =
-      protectedRow?.protected_close_rate_pct != null
-        ? round1(parseFloat(protectedRow.protected_close_rate_pct) || 0)
-        : heldN > 0
-          ? round1((heldSoldN / heldN) * 100)
-          : 0;
-    const lifetimeTrueGrossCloseRate =
-      protectedRow?.true_gross_close_rate_pct != null
-        ? round1(parseFloat(protectedRow.true_gross_close_rate_pct) || 0)
-        : null;
-    const lifetimeNetSold = parseInt(protectedRow?.net_sold_n ?? "0", 10) || 0;
-    const lifetimeCleanLeads =
-      parseInt(protectedRow?.clean_leads ?? "0", 10) || 0;
-
-      return {
-        period: {
-          key: period,
-          label: range.label,
-          start: range.start.toISOString(),
-          end: range.end.toISOString(),
-          timeZone: "America/Chicago",
-          basis: "estimate_signed",
-          basisNote:
-            "Rep/period metrics use estimate-signed accrual: COALESCE(date_signed, jn_date_status_change) on Approved/Invoiced estimates (America/Chicago).",
-        },
-        filters: { segment, rep: repJnid, trade },
-        summary: {
-          totalEstimatesSignedCount,
-          totalEstimatesSignedTotal,
-          // Back-compat alias (pipeline / older clients).
-          totalRevenue: totalEstimatesSignedTotal,
-          monthlyCloseRate,
-          monthlyCloseRateMonth: closeMonth.label,
-          monthlyCloseRateMonthStart: closeMonth.monthStart,
-          monthlyCloseSample: {
-            cleanLeads,
-            sameMonthNetSold,
-          },
-          protectedCloseRate,
-          protectedCloseSample: { heldN, heldSoldN },
-          lifetimeTrueGrossCloseRate,
-          lifetimeTrueGrossSample: {
-            cleanLeads: lifetimeCleanLeads,
-            netSold: lifetimeNetSold,
-          },
-          trueGrossTargetLowPct: 14,
-          trueGrossTargetHighPct: 17,
-          protectedTargetPct: 40,
-          // avgCloseRate mirrors same-month Monthly Close Rate for /pipeline.
-          avgCloseRate: monthlyCloseRate,
-          avgCycleTimeDays,
-          cycleSampleN,
-          cycleBasis:
-            "Average days from job created_at to sold_at (else first signed estimate). Negatives and ≥365-day outliers excluded.",
-          activeReps: reps.length,
-          totalJobs,
-          totalWon,
-          totalLost: reps.reduce((sum, rep) => sum + rep.lostJobs, 0),
-          fallbackAssignments: reps.reduce(
-            (sum, rep) => sum + rep.fallbackAssignments,
-            0
-          ),
-          excludedReps: ["Jose Franco"],
-        },
-        reps,
+    try {
+      const result = await salesCache.get(cacheKey, loadComplete, mode);
+      const payload = {
+        ...result.value,
+        generatedAt: result.fetchedAt,
+        stale: result.stale,
+        refreshError: result.refreshError || undefined,
       };
-    }); // end withServerCache
-
-    return NextResponse.json(payload, {
-      headers: { "Cache-Control": "private, s-maxage=300, stale-while-revalidate=60" },
-    });
+      return NextResponse.json(payload, {
+        headers: {
+          "Cache-Control": result.stale
+            ? "private, no-store"
+            : "private, max-age=300",
+          "X-Report-Cache": result.stale
+            ? "stale"
+            : result.cached
+              ? "hit"
+              : "miss",
+        },
+      });
+    } catch (error) {
+      const partial = (error as { partial?: ReturnType<typeof buildSalesPayload> })
+        ?.partial;
+      if (partial) {
+        return NextResponse.json(
+          { ...partial, stale: false, refreshError: undefined },
+          {
+            headers: {
+              "Cache-Control": "private, no-store",
+              "X-Report-Cache": "miss",
+              "X-Partial-Data": Object.keys(partial.sectionErrors ?? {}).join(
+                ",",
+              ),
+            },
+          },
+        );
+      }
+      throw error;
+    }
   } catch (error) {
     console.error("Sales API error:", error);
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return NextResponse.json(
+      { error: String(error) },
+      { status: 500, headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 }

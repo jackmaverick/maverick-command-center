@@ -1,5 +1,5 @@
-import { queryReadOnly } from "@/lib/db";
 import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
+import { querySalesReadOnly } from "@/lib/sales-query";
 import { formatDate } from "@/lib/dates";
 import { formatInTimeZone } from "date-fns-tz";
 import {
@@ -364,7 +364,7 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
   const TIMEOUT = 50_000;
 
   // Sequential — avoids simultaneous heavy view scans that cause statement_timeout
-  const cohortRaw = await queryReadOnly<DbCohortRow>(
+  const cohortRaw = await querySalesReadOnly<DbCohortRow>(
     `SELECT
        month_start, month_label, record_type,
        clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
@@ -378,7 +378,7 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
     TIMEOUT,
   );
 
-  const periodRaw = await queryReadOnly<DbPeriodRow>(
+  const periodRaw = await querySalesReadOnly<DbPeriodRow>(
     `SELECT
        month_start, month_label, record_type,
        clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
@@ -391,7 +391,7 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
     TIMEOUT,
   );
 
-  const closeRaw = await queryReadOnly<DbCloseRow>(
+  const closeRaw = await querySalesReadOnly<DbCloseRow>(
     `SELECT
        month_start, month_label, record_type,
        clean_leads, gross_sold_n, canceled_sold_n, net_sold_n,
@@ -423,7 +423,7 @@ async function fetchTrailing90Period(recordType: string, excludeWarranty = false
       : "";
   const params = isAll ? [] : [recordType];
 
-  const rows = await queryReadOnly<{
+  const rows = await querySalesReadOnly<{
     start_ct: Date | string;
     end_ct: Date | string;
     day_span: number | string;

@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getNsliAnalytics } from "@/lib/nsli-analytics";
-import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
+import { wantsFresh } from "@/lib/fresh-query";
+import {
+  getReportLastGoodCache,
+  salesReportCacheKey,
+  type LastGoodMode,
+} from "@/lib/report-cache";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -16,6 +21,16 @@ const DEFAULT_RECORD_TYPES = new Set([
   "Lite Commercial",
 ]);
 
+const nsliCache = getReportLastGoodCache<
+  Awaited<ReturnType<typeof getNsliAnalytics>>
+>("sales-nsli", {
+  onRefreshError: (error) =>
+    console.error(
+      "[sales/nsli-analytics] refresh",
+      error instanceof Error ? error.message : error,
+    ),
+});
+
 export async function GET(request: NextRequest) {
   try {
     const raw = request.nextUrl.searchParams.get("record_type") ?? "ALL";
@@ -27,7 +42,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Invalid record_type" }, { status: 400 });
     }
 
-    // Allow known types plus any type present in the live view (validated after query).
     if (
       !DEFAULT_RECORD_TYPES.has(recordType) &&
       !/^[A-Za-z0-9][A-Za-z0-9 _/-]{0,62}$/.test(recordType)
@@ -35,24 +49,46 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Invalid record_type" }, { status: 400 });
     }
 
-    // The raw-view cache key is shared across all record_type requests (see nsli-analytics.ts).
-    // Per-request cache includes excludeWarranty so the aggregated payload is separately cached.
-    const cacheKey = `nsli-analytics:${recordType}:ew=${excludeWarranty}`;
-    const payload = await withServerCache(cacheKey, DEFAULT_TTL_MS, () =>
-      getNsliAnalytics(recordType, excludeWarranty),
+    const cacheKey = salesReportCacheKey({
+      route: "nsli-analytics",
+      filters: { record_type: recordType },
+      excludeWarranty,
+    });
+    const mode: LastGoodMode = wantsFresh(request) ? "fresh" : "swr";
+
+    const result = await nsliCache.get(
+      cacheKey,
+      () => getNsliAnalytics(recordType, excludeWarranty),
+      mode,
     );
 
-    // Validate that the requested record type is present in the data
-    if (!excludeWarranty && !payload.recordTypes.includes(recordType)) {
+    if (!excludeWarranty && !result.value.recordTypes.includes(recordType)) {
       return NextResponse.json(
-        { error: "record_type not found", recordTypes: payload.recordTypes },
-        { status: 404 },
+        { error: "record_type not found", recordTypes: result.value.recordTypes },
+        { status: 404, headers: { "Cache-Control": "private, no-store" } },
       );
     }
 
-    return NextResponse.json(payload, {
-      headers: { "Cache-Control": "private, s-maxage=300, stale-while-revalidate=60" },
-    });
+    return NextResponse.json(
+      {
+        ...result.value,
+        generatedAt: result.fetchedAt,
+        stale: result.stale,
+        refreshError: result.refreshError || undefined,
+      },
+      {
+        headers: {
+          "Cache-Control": result.stale
+            ? "private, no-store"
+            : "private, max-age=300",
+          "X-Report-Cache": result.stale
+            ? "stale"
+            : result.cached
+              ? "hit"
+              : "miss",
+        },
+      },
+    );
   } catch (error) {
     console.error(
       "[sales/nsli-analytics]",
@@ -60,7 +96,7 @@ export async function GET(request: NextRequest) {
     );
     return NextResponse.json(
       { error: "Could not load NSLI analytics" },
-      { status: 500 },
+      { status: 500, headers: { "Cache-Control": "private, no-store" } },
     );
   }
 }

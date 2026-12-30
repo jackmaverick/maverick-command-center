@@ -30,6 +30,7 @@ import {
   type NsliAnalyticsPayload,
   type WindowRollup,
 } from "@/lib/nsli-analytics-shared";
+import { updatedLabel } from "@/lib/format-updated";
 
 type StageWindow = "matured" | "ytd";
 
@@ -108,16 +109,21 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
   const [recordType, setRecordType] = useState("ALL");
   const [stageWindow, setStageWindow] = useState<StageWindow>("matured");
 
-  const { data, isLoading, isError, refetch } = useQuery<NsliAnalyticsPayload>({
-    queryKey: ["sales-nsli-analytics", recordType, excludeWarranty],
-    queryFn: async () => {
-      const params = new URLSearchParams({ record_type: recordType });
-      if (excludeWarranty) params.set("exclude_warranty", "true");
-      const res = await fetch(`/api/sales/nsli-analytics?${params.toString()}`);
-      if (!res.ok) throw new Error("Failed to fetch NSLI analytics");
-      return res.json();
-    },
-  });
+  const { data, isLoading, isError, refetch, isFetching } =
+    useQuery<NsliAnalyticsPayload & { generatedAt?: string; stale?: boolean }>({
+      queryKey: ["sales-nsli-analytics", recordType, excludeWarranty],
+      queryFn: async () => {
+        const params = new URLSearchParams({ record_type: recordType });
+        if (excludeWarranty) params.set("exclude_warranty", "true");
+        const res = await fetch(
+          `/api/sales/nsli-analytics?${params.toString()}`,
+        );
+        if (!res.ok) throw new Error("Failed to fetch NSLI analytics");
+        return res.json();
+      },
+      retry: false,
+      placeholderData: (previous) => previous,
+    });
 
   const nsliTrend = useMemo(() => {
     if (!data) return [];
@@ -203,8 +209,14 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
             controlled by the Sales Performance period selector above — that selector
             still drives the rep leaderboard, segment chart, and conversion funnel.
             Cohort = outcomes of leads created in-month; period = sales closed in-month
-            ÷ leads created in-month.
+            ÷ leads created in-month. NSLI is dollars; true close rate is a percentage.
           </p>
+          {data?.generatedAt && (
+            <p className="mt-1 text-[11px] text-[#6e7681]">
+              {updatedLabel(data.generatedAt, Boolean(data.stale))}
+              {isFetching && data ? " · refreshing…" : ""}
+            </p>
+          )}
         </div>
         <Select value={recordType} onValueChange={setRecordType}>
           <SelectTrigger className="w-[180px] bg-[#161b22] border-[#30363d] text-[#e6edf3]">
@@ -231,11 +243,11 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
         <Card className="bg-[#161b22] border-[#30363d] lg:col-span-2">
           <CardHeader className="pb-2">
             <InfoTooltip
-              label="Net Sales per Lead Issued (NSLI)"
-              explanation="Matured cohort NSLI = net_sales_amt ÷ clean_leads for months where is_mature = true and has_backfill_flag = false. Benchmark band $4,000–$4,500."
+              label="Net sales per lead (NSLI)"
+              explanation="Average net sales dollars for every clean lead, sold or not. Matured cohort = net_sales_amt ÷ clean_leads where is_mature = true and has_backfill_flag = false. Benchmark band $4,000–$4,500."
             >
               <CardTitle className="text-xs font-medium text-[#8b949e]">
-                Hero NSLI · Matured Cohort
+                Net sales per lead (NSLI) · Matured Cohort
               </CardTitle>
             </InfoTooltip>
           </CardHeader>
@@ -266,11 +278,11 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
         <Card className="bg-[#161b22] border-[#30363d]">
           <CardHeader className="pb-2">
             <InfoTooltip
-              label="Trailing 90-day period NSLI"
-              explanation="Period cross-check: net sales closed in the last 90 Central-time days ÷ clean leads created in the same day window, from metrics.v_csr_sold_jobs and metrics.v_csr_clean_leads."
+              label="Trailing 90-day NSLI"
+              explanation="Also NSLI (dollars): net sales closed in the last 90 Central-time days ÷ clean leads created in the same day window. Average net sales dollars for every clean lead, sold or not."
             >
               <CardTitle className="text-xs font-medium text-[#8b949e]">
-                Trailing 90-day Period Cross-check
+                Trailing 90-day NSLI
               </CardTitle>
             </InfoTooltip>
           </CardHeader>
@@ -414,11 +426,11 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
         <Card className="bg-[#161b22] border-[#30363d]">
           <CardHeader className="pb-2">
             <InfoTooltip
-              label="True Gross Close Rate"
-              explanation="net_sold_n ÷ clean_leads on the matured cohort. Target band 14%–17%."
+              label="True close rate"
+              explanation="Share of clean leads that sold. Lost and no-decision leads count against it. Matured cohort: net_sold_n ÷ clean_leads. Target band 14%–17%."
             >
               <CardTitle className="text-xs font-medium text-[#8b949e]">
-                True Gross Close Rate · Net Sold ÷ Clean Leads
+                True close rate · Net Sold ÷ Clean Leads
               </CardTitle>
             </InfoTooltip>
           </CardHeader>
@@ -622,7 +634,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
               {isLoading || !data
                 ? "…"
                 : data.matured.nZeroAmountSold.toLocaleString("en-US")}{" "}
-              matured zero-amount) are excluded from the denominator — mostly Repairs/Warranty.
+              matured zero-amount) are excluded from the denominator — mostly Repairs.
             </p>
           </CardContent>
         </Card>
@@ -631,7 +643,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
           <CardHeader className="pb-2">
             <InfoTooltip
               label="Lead Volume"
-              explanation="clean_leads from the cohort monthly view. Defaults to ALL; use the record-type filter for Retail, Insurance, Repairs, Warranty, etc."
+              explanation="clean_leads from the cohort monthly view. Defaults to ALL; use the record-type filter for Retail, Insurance, Repairs, etc. Warranty is excluded."
             >
               <CardTitle className="text-xs font-medium text-[#8b949e]">
                 Lead Volume · clean_leads
