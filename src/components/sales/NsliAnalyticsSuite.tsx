@@ -30,8 +30,6 @@ import {
   type NsliAnalyticsPayload,
   type WindowRollup,
 } from "@/lib/nsli-analytics-shared";
-import { updatedLabel } from "@/lib/format-updated";
-
 type StageWindow = "matured" | "ytd";
 
 function SampleMeta({
@@ -109,7 +107,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
   const [recordType, setRecordType] = useState("ALL");
   const [stageWindow, setStageWindow] = useState<StageWindow>("matured");
 
-  const { data, isLoading, isError, refetch, isFetching } =
+  const { data, isLoading, isError, refetch } =
     useQuery<NsliAnalyticsPayload & { generatedAt?: string; stale?: boolean }>({
       queryKey: ["sales-nsli-analytics", recordType, excludeWarranty],
       queryFn: async () => {
@@ -204,19 +202,14 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
             NSLI &amp; True Gross Close Rate
           </h2>
           <p className="mt-1 max-w-3xl text-xs leading-5 text-[#8b949e]">
-            These tiles use live <code className="text-[#c9d1d9]">metrics.*</code>{" "}
-            monthly views (Central time). They are <span className="text-[#c9d1d9]">not</span>{" "}
-            controlled by the Sales Performance period selector above — that selector
-            still drives the rep leaderboard, segment chart, and conversion funnel.
-            Cohort = outcomes of leads created in-month; period = sales closed in-month
-            ÷ leads created in-month. NSLI is dollars; true close rate is a percentage.
+            These tiles use sales dashboard snapshots (Central time). They are{" "}
+            <span className="text-[#c9d1d9]">not</span> controlled by the Sales
+            Performance period selector above — that selector still drives the rep
+            leaderboard, segment chart, and conversion funnel. Cohort = outcomes of
+            leads created in-month; period = sales closed in-month ÷ leads created
+            in-month. NSLI is dollars; true close rate is a percentage. Data age is
+            shown once at the top of the page.
           </p>
-          {data?.generatedAt && (
-            <p className="mt-1 text-[11px] text-[#6e7681]">
-              {updatedLabel(data.generatedAt, Boolean(data.stale))}
-              {isFetching && data ? " · refreshing…" : ""}
-            </p>
-          )}
         </div>
         <Select value={recordType} onValueChange={setRecordType}>
           <SelectTrigger className="w-[180px] bg-[#161b22] border-[#30363d] text-[#e6edf3]">

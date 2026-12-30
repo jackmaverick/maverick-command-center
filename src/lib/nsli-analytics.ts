@@ -1,5 +1,6 @@
 import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
 import { querySalesReadOnly } from "@/lib/sales-query";
+import { SALES_SNAPSHOT_RELATIONS } from "@/lib/sales-snapshots-shared";
 import { formatDate } from "@/lib/dates";
 import { formatInTimeZone } from "date-fns-tz";
 import {
@@ -371,7 +372,7 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
        zero_amount_sold_n, has_backfill_flag, is_mature, is_current_month,
        estimates_out_n, estimate_status_sent_n, non_zero_sold_n,
        avg_job_size, gross_non_zero_sold_n, avg_gross_job_size
-     FROM metrics.v_nsli_cohort_monthly
+     FROM ${SALES_SNAPSHOT_RELATIONS.nsliCohortMonthly}
      ORDER BY month_start, record_type`,
   );
 
@@ -382,7 +383,7 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
        gross_sold_amt, canceled_sold_amt, net_sales_amt, nsli,
        zero_amount_sold_n, has_backfill_flag, is_current_month,
        estimates_out_n, estimate_status_sent_n, non_zero_sold_n, avg_job_size
-     FROM metrics.v_nsli_period_monthly
+     FROM ${SALES_SNAPSHOT_RELATIONS.nsliPeriodMonthly}
      ORDER BY month_start, record_type`,
   );
 
@@ -395,7 +396,7 @@ async function fetchAllNsliViewsRaw(): Promise<RawNsliViews> {
        held_n, held_sold_n, protected_close_rate_pct, protected_target_pct,
        has_backfill_flag, is_mature, is_current_month,
        estimates_out_n, non_zero_sold_n, avg_job_size
-     FROM metrics.v_true_close_rate_monthly
+     FROM ${SALES_SNAPSHOT_RELATIONS.trueCloseRateMonthly}
      ORDER BY month_start, record_type`,
   );
 
@@ -433,7 +434,7 @@ async function fetchTrailing90Period(recordType: string, excludeWarranty = false
     ),
     leads AS (
       SELECT COUNT(*)::int AS clean_leads
-      FROM metrics.v_csr_clean_leads l
+      FROM ${SALES_SNAPSHOT_RELATIONS.cleanLeads} l
       CROSS JOIN bounds b
       WHERE l.created_ct >= b.start_ct
         AND l.created_ct <= b.end_ct
@@ -447,7 +448,7 @@ async function fetchTrailing90Period(recordType: string, excludeWarranty = false
           SUM(CASE WHEN NOT COALESCE(s.canceled, false) THEN s.sold_amount ELSE 0 END),
           0
         )::numeric AS net_sales_amt
-      FROM metrics.v_csr_sold_jobs s
+      FROM ${SALES_SNAPSHOT_RELATIONS.soldJobs} s
       CROSS JOIN bounds b
       WHERE (s.sold_at AT TIME ZONE 'America/Chicago')::date >= b.start_ct
         AND (s.sold_at AT TIME ZONE 'America/Chicago')::date <= b.end_ct

@@ -19,14 +19,19 @@ const reports = getCache({ namespace: "mcc-default-reports" });
 const pending = new Map<string, Promise<string>>();
 const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" });
 
-/** Fresh window for sales/NSLI/conversions last-good cache (5 minutes). */
-export const REPORT_CACHE_FRESH_MS = 5 * 60 * 1000;
+/**
+ * Fresh window for sales/NSLI/conversions last-good cache (~60s).
+ * Snapshots refresh every 10 minutes; keep app cache short so it does not
+ * stack much extra delay on top of that cadence.
+ */
+export const REPORT_CACHE_FRESH_MS = 60 * 1000;
 
 /**
  * Bump when a cached sales payload shape or query semantics change so stale
  * entries from a prior deploy are not served under the new contract.
+ * sales-v3 = pre-calculated mv_* snapshots + data-age fields.
  */
-export const SALES_REPORT_SCHEMA_VERSION = "sales-v2";
+export const SALES_REPORT_SCHEMA_VERSION = "sales-v3";
 
 function reportKey(path: string) {
   return [process.env.VERCEL_DEPLOYMENT_ID ?? "local", day.format(Date.now()), path].join(":");
@@ -139,7 +144,7 @@ export function setReportsLastGoodStoreForTests(store: LastGoodStore | null) {
 const reportCaches = new Map<string, LastGoodCache<unknown>>();
 
 /**
- * Last-good SWR cache for a report family. Fresh for 5 minutes; afterwards
+ * Last-good SWR cache for a report family. Fresh for ~60s; afterwards
  * serves the last good payload immediately and refreshes in the background.
  * Never stores a thrown error or overwrites good data with a failed refresh.
  */

@@ -71,7 +71,19 @@ beforeEach(() => {
 
 it("keeps weekly sales when close-rate query times out and does not blank other tiles", async () => {
   querySalesReadOnly.mockImplementation(async (sql: string) => {
-    if (sql.includes("v_csr_clean_leads") || sql.includes("v_csr_appts_held")) {
+    if (
+      sql.includes("mv_csr_clean_leads") ||
+      sql.includes("v_csr_appts_held") ||
+      sql.includes("sales_dashboard_snapshot_status")
+    ) {
+      if (sql.includes("sales_dashboard_snapshot_status")) {
+        return [
+          {
+            last_successful_started_at: "2026-12-30T15:00:00.000Z",
+            last_successful_refresh_at: "2026-12-30T15:02:00.000Z",
+          },
+        ];
+      }
       throw Object.assign(new Error("Query read timeout"), { code: "57014" });
     }
     if (sql.includes("FROM public.estimates")) {
@@ -116,7 +128,15 @@ it("keeps weekly sales when close-rate query times out and does not blank other 
 
 it("serves This Month period when close rates succeed", async () => {
   querySalesReadOnly.mockImplementation(async (sql: string) => {
-    if (sql.includes("v_csr_clean_leads") || sql.includes("v_csr_appts_held")) {
+    if (sql.includes("sales_dashboard_snapshot_status")) {
+      return [
+        {
+          last_successful_started_at: "2026-12-30T15:45:00.000Z",
+          last_successful_refresh_at: "2026-12-30T15:47:00.000Z",
+        },
+      ];
+    }
+    if (sql.includes("mv_csr_clean_leads") || sql.includes("v_csr_appts_held")) {
       return [
         {
           clean_leads: "10",
@@ -141,4 +161,7 @@ it("serves This Month period when close rates succeed", async () => {
   expect(body.summary.monthlyCloseRate).toBe(30);
   expect(body.summary.protectedCloseRate).toBe(40);
   expect(body.sectionErrors).toBeUndefined();
+  expect(body.snapshotStatus?.lastSuccessfulStartedAt).toBe(
+    "2026-12-30T15:45:00.000Z",
+  );
 });

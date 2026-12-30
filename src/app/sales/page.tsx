@@ -35,7 +35,10 @@ import { InfoTooltip } from "@/components/InfoTooltip";
 import { NsliAnalyticsSuite } from "@/components/sales/NsliAnalyticsSuite";
 import { RevenuePerEmployee } from "@/components/sales/RevenuePerEmployee";
 import { formatCurrency, formatPercent } from "@/lib/dates";
-import { updatedLabel } from "@/lib/format-updated";
+import {
+  SNAPSHOT_OUT_OF_DATE_WARNING,
+  numbersUpdatedLabel,
+} from "@/lib/sales-snapshots-shared";
 import { SEGMENTS, CHART_COLORS } from "@/lib/constants";
 import type { Segment } from "@/lib/constants";
 
@@ -113,6 +116,11 @@ interface SalesData {
   };
   generatedAt?: string;
   stale?: boolean;
+  snapshotStatus?: {
+    lastSuccessfulStartedAt: string | null;
+    lastSuccessfulRefreshAt: string | null;
+    mayBeOutOfDate: boolean;
+  } | null;
 }
 
 type SortField =
@@ -214,7 +222,7 @@ export default function SalesPage() {
 
   const segmentParam = segment === "all" ? "" : `&segment=${segment}`;
 
-  const { data, isLoading, isError, isFetching, refetch, dataUpdatedAt } =
+  const { data, isLoading, isError, isFetching, refetch } =
     useQuery<SalesData>({
       queryKey: ["sales", period, segment],
       queryFn: async () => {
@@ -230,10 +238,8 @@ export default function SalesPage() {
   const firstLoad = isLoading && !data;
   const showPageError = isError && !data;
   const sectionErrors = data?.sectionErrors;
-
-  const generatedAt =
-    data?.generatedAt ??
-    (dataUpdatedAt ? new Date(dataUpdatedAt).toISOString() : undefined);
+  const snapshotStartedAt = data?.snapshotStatus?.lastSuccessfulStartedAt;
+  const snapshotMayBeOutOfDate = Boolean(data?.snapshotStatus?.mayBeOutOfDate);
 
   // Sorted reps (null cycle days sort last)
   const sortedReps = useMemo(() => {
@@ -428,10 +434,15 @@ export default function SalesPage() {
               {data.period.basisNote}
             </p>
           )}
-          {generatedAt && (
+          {snapshotStartedAt && (
             <p className="text-[11px] text-[#6e7681] mt-1">
-              {updatedLabel(generatedAt, Boolean(data?.stale))}
+              {numbersUpdatedLabel(snapshotStartedAt)}
               {isFetching && !firstLoad ? " · refreshing…" : ""}
+            </p>
+          )}
+          {snapshotMayBeOutOfDate && (
+            <p role="status" className="text-[11px] text-amber-300 mt-1">
+              {SNAPSHOT_OUT_OF_DATE_WARNING}
             </p>
           )}
         </div>

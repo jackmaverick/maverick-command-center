@@ -80,7 +80,7 @@ export async function GET(request: NextRequest) {
         headers: {
           "Cache-Control": result.stale
             ? "private, no-store"
-            : "private, max-age=300",
+            : "private, max-age=60",
           "X-Report-Cache": result.stale
             ? "stale"
             : result.cached

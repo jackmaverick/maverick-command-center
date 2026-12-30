@@ -27,6 +27,11 @@ import {
   type LastGoodMode,
 } from "@/lib/report-cache";
 import { wantsFresh } from "@/lib/fresh-query";
+import { fetchSalesSnapshotStatus } from "@/lib/sales-snapshots";
+import {
+  SALES_LIVE_JOBS_CLEAN,
+  SALES_SNAPSHOT_RELATIONS,
+} from "@/lib/sales-snapshots-shared";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -164,7 +169,7 @@ async function loadSalesPayload(args: LoadArgs) {
   ];
   let sIdx = 3;
   const signedJobJoin =
-    "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
+    `JOIN ${SALES_LIVE_JOBS_CLEAN} j ON j.jnid = estimate.job_jnid`;
   if (segment) {
     signedWhereParts.push(segmentWhereClause(sIdx));
     signedQueryParams.push(segment);
@@ -196,8 +201,8 @@ async function loadSalesPayload(args: LoadArgs) {
        COALESCE(SUM(${CYCLE_DAYS_EXPR}) FILTER (WHERE ${CYCLE_VALID_SQL}), 0)::text
          AS cycle_days_sum,
        COUNT(*) FILTER (WHERE ${CYCLE_VALID_SQL})::text AS cycle_sample_n
-     FROM metrics.v_sales_metrics_jobs sales_job
-     JOIN metrics.v_jobs_clean j ON j.jnid = sales_job.job_jnid
+     FROM ${SALES_SNAPSHOT_RELATIONS.salesMetricsJobs} sales_job
+     JOIN ${SALES_LIVE_JOBS_CLEAN} j ON j.jnid = sales_job.job_jnid
      ${SIGNED_EST_LATERAL}
      WHERE ${where}
      GROUP BY
@@ -222,7 +227,7 @@ async function loadSalesPayload(args: LoadArgs) {
      ),
      leads AS (
        SELECT COUNT(*)::int AS clean_leads
-       FROM metrics.v_csr_clean_leads l
+       FROM ${SALES_SNAPSHOT_RELATIONS.cleanLeads} l
        CROSS JOIN bounds b
        WHERE l.created_ct >= b.start_date
          AND l.created_ct < b.end_date_exclusive
@@ -230,8 +235,8 @@ async function loadSalesPayload(args: LoadArgs) {
      ),
      same_period_sold AS (
        SELECT COUNT(*)::int AS same_period_net_sold
-       FROM metrics.v_csr_sold_jobs s
-       JOIN metrics.v_csr_clean_leads l ON l.job_jnid = s.job_jnid
+       FROM ${SALES_SNAPSHOT_RELATIONS.soldJobs} s
+       JOIN ${SALES_SNAPSHOT_RELATIONS.cleanLeads} l ON l.job_jnid = s.job_jnid
        CROSS JOIN bounds b
        WHERE NOT COALESCE(s.canceled, false)
          AND COALESCE(l.record_type_name, '') <> 'Warranty'
@@ -378,6 +383,8 @@ async function loadReport(request: NextRequest) {
 
     // Only complete payloads enter last-good cache. Partial section failures
     // still return 200 to the client but never overwrite a good entry.
+    // Snapshot status is always read fresh (not cached) so "Numbers updated"
+    // reflects last_successful_started_at, never page-load/cache time.
     const loadComplete = async () => {
       const payload = await loadSalesPayload({
         period,
@@ -395,19 +402,26 @@ async function loadReport(request: NextRequest) {
       return payload;
     };
 
+    const attachSnapshotStatus = async <T extends Record<string, unknown>>(
+      body: T,
+    ) => {
+      const snapshotStatus = await fetchSalesSnapshotStatus();
+      return { ...body, snapshotStatus };
+    };
+
     try {
       const result = await salesCache.get(cacheKey, loadComplete, mode);
-      const payload = {
+      const payload = await attachSnapshotStatus({
         ...result.value,
         generatedAt: result.fetchedAt,
         stale: result.stale,
         refreshError: result.refreshError || undefined,
-      };
+      });
       return NextResponse.json(payload, {
         headers: {
           "Cache-Control": result.stale
             ? "private, no-store"
-            : "private, max-age=300",
+            : "private, max-age=60",
           "X-Report-Cache": result.stale
             ? "stale"
             : result.cached
@@ -419,18 +433,20 @@ async function loadReport(request: NextRequest) {
       const partial = (error as { partial?: ReturnType<typeof buildSalesPayload> })
         ?.partial;
       if (partial) {
-        return NextResponse.json(
-          { ...partial, stale: false, refreshError: undefined },
-          {
-            headers: {
-              "Cache-Control": "private, no-store",
-              "X-Report-Cache": "miss",
-              "X-Partial-Data": Object.keys(partial.sectionErrors ?? {}).join(
-                ",",
-              ),
-            },
+        const body = await attachSnapshotStatus({
+          ...partial,
+          stale: false,
+          refreshError: undefined,
+        });
+        return NextResponse.json(body, {
+          headers: {
+            "Cache-Control": "private, no-store",
+            "X-Report-Cache": "miss",
+            "X-Partial-Data": Object.keys(partial.sectionErrors ?? {}).join(
+              ",",
+            ),
           },
-        );
+        });
       }
       throw error;
     }
