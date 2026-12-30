@@ -395,7 +395,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
                   >
                     {row.month_label}
                     {row.has_backfill_flag
-                      ? " · backfill"
+                      ? " · imported history"
                       : row.is_mature
                         ? " · mature"
                         : " · partial / immature"}
@@ -405,8 +405,8 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
               </div>
               <SampleMeta
                 range={`as of ${data.asOfDate}`}
-                n={`${data.cohortMonthly.length} months · record_type=${data.recordType}`}
-                basis="cohort"
+                n={`${data.cohortMonthly.length} months · Job type: ${data.recordType}`}
+                basis="By lead month"
               />
             </>
           )}
@@ -437,7 +437,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
                 <SampleMeta
                   range={data.matured.label}
                   n={`${data.matured.nNetSold} sales from ${data.matured.nCleanLeads} eligible leads`}
-                  basis="cohort · matured"
+                  basis="Mature months"
                 />
                 <BenchmarkBar
                   value={data.matured.trueGrossCloseRatePct}
@@ -472,7 +472,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
                 <SampleMeta
                   range={data.matured.label}
                   n={`${data.matured.nHeldSold} of ${data.matured.nHeld} jobs with a completed visit sold`}
-                  basis="cohort · matured · 40% target"
+                  basis="40% target"
                 />
                 <BenchmarkBar
                   value={data.matured.protectedCloseRatePct}
@@ -529,7 +529,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
                     formatter={(value, name) => [
                       value == null ? "—" : formatNsliPercent(Number(value)),
                       name === "trueGross"
-                        ? "True Gross (Net Sold ÷ Clean Leads)"
+                        ? "True Gross (all eligible leads)"
                         : "Protected (Appointment Ran)",
                     ]}
                   />
@@ -565,7 +565,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
               <SampleMeta
                 range={`as of ${data.asOfDate}`}
                 n={`${data.closeRateMonthly.length} months`}
-                basis="cohort"
+                basis="By lead month"
               />
             </>
           )}
@@ -594,7 +594,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
             ) : (
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <p className="text-[11px] text-[#8b949e]">Matured cohort</p>
+                  <p className="text-[11px] text-[#8b949e]">Mature months</p>
                   <p className="text-2xl font-bold tabular-nums text-[#e6edf3]">
                     {formatNsliCurrency(data.matured.avgJobSize)}
                   </p>
@@ -631,10 +631,10 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
           <CardHeader className="pb-2">
             <InfoTooltip
               label="Lead Volume"
-              explanation="clean_leads from the cohort monthly view. Defaults to ALL; use the record-type filter for Retail, Insurance, Repairs, Warranty, etc."
+              explanation="Leads included in sales reporting, grouped by the month they came in."
             >
               <CardTitle className="text-xs font-medium text-[#8b949e]">
-                Lead Volume · clean_leads
+                Eligible Leads
               </CardTitle>
             </InfoTooltip>
           </CardHeader>
@@ -711,7 +711,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
                 Stage Breakdown
               </CardTitle>
               <p className="mt-1 text-[11px] text-[#8b949e]">
-                Funnel counts for the selected cohort window. Toggle matured vs YTD.
+                Follow leads from first contact to sale. Choose older leads or all leads received this year.
               </p>
             </div>
             <div
@@ -721,7 +721,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
             >
               {(
                 [
-                  { id: "matured" as const, label: "Matured cohort" },
+                  { id: "matured" as const, label: "Mature months" },
                   { id: "ytd" as const, label: "YTD" },
                 ] as const
               ).map((opt) => (
@@ -761,12 +761,12 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
                   {
                     label: "Estimates out",
                     value: stage.nEstimatesOut,
-                    tip: `Floor count of clean leads reaching Estimate Sent / Proposal Sent or Sold. Status-only estimate_status_sent_n = ${stage.nEstimateStatusSent.toLocaleString("en-US")}.`,
+                    tip: `Includes jobs that reached Estimate Sent or Proposal Sent, plus sold jobs that skipped those steps.`,
                   },
                   {
                     label: "Jobs sold",
                     value: stage.nNetSold,
-                    tip: `net_sold_n. Gross sold (before cancels) = ${stage.nGrossSold.toLocaleString("en-US")}.`,
+                    tip: `Sales after cancellations. Before cancellations we sold ${stage.nGrossSold.toLocaleString("en-US")}.`,
                   },
                   {
                     label: "Cancelled",
@@ -801,7 +801,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
                     {data.matured.nGrossSold.toLocaleString("en-US")}) · Cancelled{" "}
                     {data.matured.nCanceledSold.toLocaleString("en-US")}
                   </p>
-                  <SampleMeta range={data.matured.label} n={data.matured.nCleanLeads} basis="cohort" />
+                  <SampleMeta range={data.matured.label} n={data.matured.nCleanLeads} basis="By lead month" />
                 </div>
                 <div className="rounded-lg border border-[#30363d] bg-[#0d1117] px-3 py-3">
                   <p className="text-[11px] font-medium text-[#c9d1d9]">YTD side-by-side</p>
@@ -812,7 +812,7 @@ export function NsliAnalyticsSuite({ excludeWarranty = false }: { excludeWarrant
                     {data.ytd.nGrossSold.toLocaleString("en-US")}) · Cancelled{" "}
                     {data.ytd.nCanceledSold.toLocaleString("en-US")}
                   </p>
-                  <SampleMeta range={data.ytd.label} n={data.ytd.nCleanLeads} basis="cohort" />
+                  <SampleMeta range={data.ytd.label} n={data.ytd.nCleanLeads} basis="By lead month" />
                 </div>
               </div>
             </>
