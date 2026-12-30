@@ -10,7 +10,7 @@ import {
   SIGNED_ESTIMATE_WHERE_SQL,
   resolveCloseRateMonth,
 } from "@/lib/sales-period";
-import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
+import { evictServerCache, withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -332,8 +332,12 @@ async function loadReport(request: NextRequest) {
          FROM metrics.v_true_close_rate_monthly
          WHERE record_type NOT IN ('ALL', 'Warranty')
            AND month_start = $1::date`,
-        [closeMonth.monthStart]
-      )),
+        [closeMonth.monthStart],
+        10_000
+      )).catch((error) => {
+        console.error("[sales] Appointment close rate unavailable", error instanceof Error ? error.message : "Query failed");
+        return null;
+      }),
     ]);
 
     const signedByRep = new Map(
@@ -427,7 +431,7 @@ async function loadReport(request: NextRequest) {
     const monthlyCloseRate =
       cleanLeads > 0 ? round1((sameMonthNetSold / cleanLeads) * 100) : 0;
 
-    const protectedRow = protectedRows[0];
+    const protectedRow = protectedRows?.[0];
     const heldN = parseInt(protectedRow?.held_n ?? "0", 10) || 0;
     const heldSoldN = parseInt(protectedRow?.held_sold_n ?? "0", 10) || 0;
     const protectedCloseRate =
@@ -468,8 +472,8 @@ async function loadReport(request: NextRequest) {
             cleanLeads,
             sameMonthNetSold,
           },
-          protectedCloseRate,
-          protectedCloseSample: { heldN, heldSoldN },
+          protectedCloseRate: protectedRow ? protectedCloseRate : null,
+          protectedCloseSample: protectedRow ? { heldN, heldSoldN } : null,
           lifetimeTrueGrossCloseRate,
           lifetimeTrueGrossSample: {
             cleanLeads: lifetimeCleanLeads,
@@ -498,6 +502,13 @@ async function loadReport(request: NextRequest) {
       };
     }); // end withServerCache
 
+    if (!payload.summary.protectedCloseSample) {
+      // Never turn an unavailable appointment count into a zero or cache it.
+      evictServerCache(cacheKey);
+      return NextResponse.json(payload, {
+        headers: { "Cache-Control": "private, no-store", "X-Partial-Data": "appointment-close-rate" },
+      });
+    }
     return NextResponse.json(payload, {
       headers: { "Cache-Control": "private, s-maxage=300, stale-while-revalidate=60" },
     });

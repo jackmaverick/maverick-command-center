@@ -59,8 +59,8 @@ interface SalesSummary {
   monthlyCloseRateMonth: string;
   monthlyCloseRateMonthStart: string;
   monthlyCloseSample: { cleanLeads: number; sameMonthNetSold: number };
-  protectedCloseRate: number;
-  protectedCloseSample: { heldN: number; heldSoldN: number };
+  protectedCloseRate: number | null;
+  protectedCloseSample: { heldN: number; heldSoldN: number } | null;
   lifetimeTrueGrossCloseRate: number | null;
   lifetimeTrueGrossSample: { cleanLeads: number; netSold: number };
   trueGrossTargetLowPct: number;
@@ -333,6 +333,12 @@ export default function SalesPage() {
           <button className="underline" onClick={() => void refetch()}>Retry</button>
         </p>
       )}
+      {data && !data.summary.protectedCloseSample && (
+        <p role="status" className="mb-3 text-sm text-amber-300">
+          Appointment counts could not load. Other sales figures are available.{" "}
+          <button className="underline" onClick={() => void refetch()}>Retry</button>
+        </p>
+      )}
       {/* ---- Section 2: Summary KPIs ------------------------------------ */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4 mb-8">
         {[
@@ -357,10 +363,10 @@ export default function SalesPage() {
           {
             label: "Protected Close Rate",
             explanation: "Appointment Ran means an appointment or inspection was marked complete in JobNimbus. Each job counts once, even with repeat visits. The target is 40%.",
-            value: data ? formatPercent(data.summary.protectedCloseRate) : null,
-            detail: data
+            value: data?.summary.protectedCloseRate != null ? formatPercent(data.summary.protectedCloseRate) : "—",
+            detail: data?.summary.protectedCloseSample
               ? `Appointment Ran · ${data.summary.protectedCloseSample.heldSoldN} of ${data.summary.protectedCloseSample.heldN} jobs with a completed visit sold · ${data.summary.monthlyCloseRateMonth}`
-              : null,
+              : "Appointment counts unavailable",
           },
           {
             label: "Average Time to Sell",
