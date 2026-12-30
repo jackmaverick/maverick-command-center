@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "node scripts/assert-production-branch.mjs && next build",
+    "build": "node scripts/assert-production-branch.mjs && tsx scripts/check-bot-guides.ts && next build",
     "start": "next start",
     "lint": "eslint",
     "loop-health:migrate": "node scripts/apply-loop-health-migration.mjs",
