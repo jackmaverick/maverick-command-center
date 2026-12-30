@@ -54,13 +54,13 @@ export default function Directory({ bots }: { bots: Entry[] }) {
   const [team, setTeam] = useState("All teams");
   const [query, setQuery] = useState("");
   const [recent, setRecent] = useState(false);
+  const terms = query.toLowerCase().trim().split(/\s+/);
   const visible = bots.filter(
     (bot) =>
       (team === "All teams" || team === bot.team) &&
-      Object.values(bot)
-        .join(" ")
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
+      terms.every((term) =>
+        Object.values(bot).join(" ").toLowerCase().includes(term),
+      ),
   );
   if (recent) visible.sort((a, b) => b.date.localeCompare(a.date));
 
@@ -159,9 +159,11 @@ export default function Directory({ bots }: { bots: Entry[] }) {
               value={team}
               onChange={(e) => setTeam(e.target.value)}
             >
-              {["All teams", ...Object.keys(departments)].map((t) => (
-                <option key={t}>{t}</option>
-              ))}
+              {["All teams", ...new Set(bots.map((bot) => bot.team))].map(
+                (t) => (
+                  <option key={t}>{t}</option>
+                ),
+              )}
             </select>
             <button
               aria-pressed={recent}
@@ -173,8 +175,8 @@ export default function Directory({ bots }: { bots: Entry[] }) {
           </div>
         </div>
         <p className="my-4 max-w-4xl text-sm text-slate-400">
-          Includes team listings, invitations and manager access recorded in
-          December. Access varies by person. These guides describe roles and
+          Includes team listings, invitations and manager access recorded in the
+          team audit. Access varies by person. These guides describe roles and
           review steps. They don’t grant permissions or show live activity.
         </p>
         <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
