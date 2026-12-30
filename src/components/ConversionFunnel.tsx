@@ -37,13 +37,15 @@ export function ConversionFunnel({
     ...(excludeWarranty && { exclude_warranty: "true" }),
   });
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["conversions", period, segment, repJnid, excludeWarranty],
     queryFn: async () => {
       const res = await fetch(`/api/conversions?${queryParams}`);
       if (!res.ok) throw new Error("Failed to fetch conversions");
       return res.json();
     },
+    retry: false,
+    placeholderData: (previous) => previous,
   });
 
   if (isLoading) {
@@ -61,13 +63,20 @@ export function ConversionFunnel({
     );
   }
 
-  if (error) {
+  if (error && !data) {
     return (
       <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-6">
         <h2 className="text-sm font-semibold text-[#e6edf3] mb-2">
           Status-to-Status Conversions
         </h2>
-        <p className="text-[#f85149] text-sm">Failed to load conversions</p>
+        <p className="text-[#f85149] text-sm mb-2">Failed to load conversions</p>
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          className="text-xs font-medium text-[#58a6ff] hover:underline"
+        >
+          Retry
+        </button>
       </div>
     );
   }

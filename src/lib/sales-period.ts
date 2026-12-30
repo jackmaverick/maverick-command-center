@@ -1,5 +1,7 @@
 import {
   APP_TIME_ZONE,
+  getCtDateBounds,
+  getDateRange,
   type DateRange,
   type PeriodKey,
 } from "@/lib/dates";
@@ -35,7 +37,21 @@ export type CloseRateMonth = {
   label: string;
 };
 
-/** Calendar month (America/Chicago) used for the Monthly Close Rate card. */
+/**
+ * Close-rate window aligned to the Sales Performance period selector.
+ * Weeks are Monday–Sunday America/Chicago (via getDateRange).
+ * True gross and protected cards use these bounds — not a fixed calendar month
+ * when the selector is This Week / This Month / last week / etc.
+ */
+export type CloseRateWindow = {
+  startDate: string;
+  endDateExclusive: string;
+  label: string;
+  rangeLabel: string;
+  periodKey: PeriodKey;
+};
+
+/** Calendar month (America/Chicago) — kept for callers that still need a month key. */
 export function resolveCloseRateMonth(
   period: PeriodKey,
   now = new Date(),
@@ -64,6 +80,69 @@ export function resolveCloseRateMonth(
     monthEndExclusive,
     label: format(monthLocal, "MMMM yyyy"),
   };
+}
+
+/**
+ * Period window for True close rate and Protected close rate on /sales.
+ * Uses the same America/Chicago range as getDateRange (Mon–Sun weeks).
+ */
+/**
+ * Resolve the close-rate window for a period key.
+ * Freeze timers in tests — getDateRange reads Date.now().
+ */
+export function resolveCloseRateWindow(period: PeriodKey): CloseRateWindow {
+  const range = getDateRange(period);
+  const bounds = getCtDateBounds(range);
+  return {
+    startDate: bounds.startDate,
+    endDateExclusive: bounds.endDateExclusive,
+    label: range.label,
+    rangeLabel: formatCloseRateRangeLabel(bounds.startDate, bounds.endDateExclusive),
+    periodKey: period,
+  };
+}
+
+/** Human range for close-rate cards, e.g. "Mar 24 – Mar 30, 2026". */
+export function formatCloseRateRangeLabel(
+  startDate: string,
+  endDateExclusive: string,
+): string {
+  const start = new Date(`${startDate}T12:00:00`);
+  // Exclusive end → last inclusive day
+  const endInclusive = new Date(`${endDateExclusive}T12:00:00`);
+  endInclusive.setDate(endInclusive.getDate() - 1);
+  const sameYear = start.getFullYear() === endInclusive.getFullYear();
+  const left = format(start, sameYear ? "MMM d" : "MMM d, yyyy");
+  const right = format(endInclusive, "MMM d, yyyy");
+  if (startDate === format(endInclusive, "yyyy-MM-dd")) {
+    return format(start, "MMM d, yyyy");
+  }
+  return `${left} – ${right}`;
+}
+
+/**
+ * True gross close rate for a period window:
+ * net sold (lead created in window AND sold in window) ÷ clean leads created in window.
+ * Returns null when the denominator is 0 (UI shows "No data", not 0%).
+ */
+export function computeTrueGrossCloseRate(
+  cleanLeads: number,
+  netSoldInWindow: number,
+): number | null {
+  if (cleanLeads <= 0) return null;
+  return Math.round((netSoldInWindow / cleanLeads) * 1000) / 10;
+}
+
+/**
+ * Protected close rate: sold ÷ jobs first held in the window (each job once).
+ * Returns null when heldN is 0.
+ */
+export function computeProtectedCloseRate(
+  heldN: number,
+  heldSoldN: number,
+): number | null {
+  if (heldN <= 0) return null;
+  return Math.round((heldSoldN / heldN) * 1000) / 10;
 }
 
 export function periodBasisNote(range: DateRange): string {

@@ -32,9 +32,13 @@ import {
 import { PeriodSelector } from "@/components/layout/period-selector";
 import { ConversionFunnel } from "@/components/ConversionFunnel";
 import { InfoTooltip } from "@/components/InfoTooltip";
-import { RevenuePerEmployee } from "@/components/sales/RevenuePerEmployee";
 import { NsliAnalyticsSuite } from "@/components/sales/NsliAnalyticsSuite";
+import { RevenuePerEmployee } from "@/components/sales/RevenuePerEmployee";
 import { formatCurrency, formatPercent } from "@/lib/dates";
+import {
+  SNAPSHOT_OUT_OF_DATE_WARNING,
+  numbersUpdatedLabel,
+} from "@/lib/sales-snapshots-shared";
 import { SEGMENTS, CHART_COLORS } from "@/lib/constants";
 import type { Segment } from "@/lib/constants";
 
@@ -50,52 +54,39 @@ interface SalesPeriod {
   basisNote?: string;
 }
 
+interface CloseRateWindow {
+  label: string;
+  rangeLabel: string;
+  startDate: string;
+  endDateExclusive: string;
+}
+
 interface SalesSummary {
-  totalEstimatesSignedCount: number;
-  totalEstimatesSignedTotal: number;
-  /** Alias of estimates-signed $ for older clients. */
-  totalRevenue: number;
-  monthlyCloseRate: number;
+  totalEstimatesSignedCount: number | null;
+  totalEstimatesSignedTotal: number | null;
+  totalRevenue: number | null;
+  monthlyCloseRate: number | null;
   monthlyCloseRateMonth: string;
   monthlyCloseRateMonthStart: string;
-  monthlyCloseSample: { cleanLeads: number; sameMonthNetSold: number };
+  monthlyCloseSample: { cleanLeads: number; sameMonthNetSold: number } | null;
   protectedCloseRate: number | null;
   protectedCloseSample: { heldN: number; heldSoldN: number } | null;
+  trueGrossCloseRate?: number | null;
+  closeRateWindow?: CloseRateWindow;
   lifetimeTrueGrossCloseRate: number | null;
   lifetimeTrueGrossSample: { cleanLeads: number; netSold: number };
   trueGrossTargetLowPct: number;
   trueGrossTargetHighPct: number;
   protectedTargetPct: number;
-  /** Same-month Monthly Close Rate (alias for /pipeline). */
-  avgCloseRate: number;
+  avgCloseRate: number | null;
   avgCycleTimeDays: number | null;
-  cycleSampleN: number;
+  cycleSampleN: number | null;
   cycleBasis: string;
-  activeReps: number;
-  totalJobs: number;
-  totalWon: number;
-  totalLost: number;
+  activeReps: number | null;
+  totalJobs: number | null;
+  totalWon: number | null;
+  totalLost: number | null;
   excludedReps?: string[];
-}
-
-interface StatusConversion {
-  fromStatus: string;
-  toStatus: string;
-  jobCount: number;
-  conversionRate: number;
-  avgDays: number;
-}
-
-interface FollowUpMetrics {
-  avgAfterEstimate: number;
-  avgAfterAppointment: number;
-  jobsWithZeroFollowUp: number;
-}
-
-interface TimeBetweenStatus {
-  fromStatus: string;
-  toStatus: string;
-  avgDays: number;
 }
 
 interface RepData {
@@ -105,17 +96,12 @@ interface RepData {
   wonJobs: number;
   lostJobs: number;
   closeRate: number;
-  /** null when the rep has no valid closed/signed cycle samples in period. */
   avgCycleDays: number | null;
   cycleSampleN: number;
-  /** Signed-estimate $ (kept as `revenue` for sort/compat). */
   revenue: number;
   estimatesSignedCount: number;
   estimatesSignedTotal: number;
   segmentCloseRates: Record<string, number>;
-  statusConversions: StatusConversion[];
-  followUpMetrics: FollowUpMetrics;
-  timeBetweenStatuses: TimeBetweenStatus[];
 }
 
 interface SalesData {
@@ -123,6 +109,18 @@ interface SalesData {
   filters: { segment: string | null; rep: string | null };
   summary: SalesSummary;
   reps: RepData[];
+  sectionErrors?: {
+    reps?: string;
+    signed?: string;
+    closeRates?: string;
+  };
+  generatedAt?: string;
+  stale?: boolean;
+  snapshotStatus?: {
+    lastSuccessfulStartedAt: string | null;
+    lastSuccessfulRefreshAt: string | null;
+    mayBeOutOfDate: boolean;
+  } | null;
 }
 
 type SortField =
@@ -134,10 +132,29 @@ type SortField =
   | "revenue"
   | "avgCycleDays";
 
+/** Sales performance segments — Warranty is excluded by standing rule. */
+const SALES_SEGMENTS = (
+  Object.entries(SEGMENTS) as [Segment, (typeof SEGMENTS)[Segment]][]
+).filter(([key]) => key !== "warranty");
+
 function formatCycleDays(days: number | null | undefined): string {
   if (days == null || Number.isNaN(days)) return "—";
   return `${days}d`;
 }
+
+function formatCloseRateValue(rate: number | null | undefined): string {
+  if (rate == null) return "No data";
+  return formatPercent(rate);
+}
+
+function closeRateCounts(
+  sold: number | undefined,
+  total: number | undefined,
+): string | null {
+  if (sold == null || total == null) return null;
+  return `${sold} of ${total} leads`;
+}
+
 /* -- Helpers -------------------------------------------------------------- */
 
 function CustomTooltip({
@@ -173,6 +190,27 @@ function conversionColor(rate: number): string {
   return "#f85149";
 }
 
+function TileRetry({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-[#f85149]">{message}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="text-xs font-medium text-[#58a6ff] hover:underline"
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
+
 /* -- Main Component ------------------------------------------------------- */
 
 export default function SalesPage() {
@@ -184,14 +222,24 @@ export default function SalesPage() {
 
   const segmentParam = segment === "all" ? "" : `&segment=${segment}`;
 
-  const { data, dataUpdatedAt, isLoading, isError, refetch } = useQuery<SalesData>({
-    queryKey: ["sales", period, segment],
-    queryFn: async () => {
-      const res = await fetch(`/api/sales?period=${period}${segmentParam}`);
-      if (!res.ok) throw new Error("Failed to fetch sales data");
-      return res.json();
-    },
-  });
+  const { data, isLoading, isError, isFetching, refetch } =
+    useQuery<SalesData>({
+      queryKey: ["sales", period, segment],
+      queryFn: async () => {
+        const res = await fetch(`/api/sales?period=${period}${segmentParam}`);
+        if (!res.ok) throw new Error("Failed to fetch sales data");
+        return res.json();
+      },
+      // Timeouts and heavy cold queries: do not auto-retry from the browser.
+      retry: false,
+      placeholderData: (previous) => previous,
+    });
+
+  const firstLoad = isLoading && !data;
+  const showPageError = isError && !data;
+  const sectionErrors = data?.sectionErrors;
+  const snapshotStartedAt = data?.snapshotStatus?.lastSuccessfulStartedAt;
+  const snapshotMayBeOutOfDate = Boolean(data?.snapshotStatus?.mayBeOutOfDate);
 
   // Sorted reps (null cycle days sort last)
   const sortedReps = useMemo(() => {
@@ -215,20 +263,19 @@ export default function SalesPage() {
     return reps;
   }, [data, sortField, sortAsc]);
 
-  // Selected rep
   const selectedRep = useMemo(() => {
     if (!data?.reps) return null;
-    if (selectedRepId) return data.reps.find((r) => r.repId === selectedRepId) ?? null;
+    if (selectedRepId)
+      return data.reps.find((r) => r.repId === selectedRepId) ?? null;
     return sortedReps[0] ?? null;
   }, [data, selectedRepId, sortedReps]);
 
-  // Chart data for segment close rates
+  // Chart data — Warranty category removed (always excluded from /sales).
   const segmentChartData = useMemo(() => {
     if (!data?.reps) return [];
-    const segKeys = Object.keys(SEGMENTS) as Segment[];
-    return segKeys.map((segKey) => {
+    return SALES_SEGMENTS.map(([segKey, seg]) => {
       const entry: Record<string, string | number> = {
-        segment: SEGMENTS[segKey].label,
+        segment: seg.label,
       };
       data.reps.forEach((rep) => {
         entry[rep.repName] = rep.segmentCloseRates[segKey] ?? 0;
@@ -253,6 +300,123 @@ export default function SalesPage() {
     );
   }
 
+  const closeWindow = data?.summary.closeRateWindow;
+  const closeRangeLabel =
+    closeWindow?.rangeLabel ?? data?.summary.monthlyCloseRateMonth ?? "";
+  const trueGrossRate =
+    data?.summary.trueGrossCloseRate ?? data?.summary.monthlyCloseRate ?? null;
+  const trueGrossSample = data?.summary.monthlyCloseSample;
+  const protectedSample = data?.summary.protectedCloseSample;
+
+  const kpis: Array<{
+    label: string;
+    explanation: string;
+    value: string | null;
+    detail: string | null;
+    sectionError?: string;
+    emptyIsNoData?: boolean;
+  }> = [
+    {
+      label: "Total Estimates Signed",
+      explanation: data
+        ? `Count and $ of Approved/Invoiced estimates signed in ${data.period.label} (America/Chicago). Timestamp = COALESCE(date_signed, jn_date_status_change). Not invoice/cash revenue.`
+        : "Count and $ of Approved/Invoiced estimates signed in the selected period (estimate-signed accrual).",
+      value:
+        data?.summary.totalEstimatesSignedTotal != null
+          ? formatCurrency(data.summary.totalEstimatesSignedTotal)
+          : null,
+      detail:
+        data?.summary.totalEstimatesSignedCount != null
+          ? `${data.summary.totalEstimatesSignedCount} signed`
+          : null,
+      sectionError: sectionErrors?.signed,
+    },
+    {
+      label: "True close rate",
+      explanation: data
+        ? `Share of clean leads created in ${closeWindow?.label ?? data.period.label} (${closeRangeLabel}) that also sold in that window. Lost and no-decision leads count against it. Target ${data.summary.trueGrossTargetLowPct}–${data.summary.trueGrossTargetHighPct}%.`
+        : "Share of clean leads that sold in the selected period. Lost and no-decision leads count against it.",
+      value:
+        sectionErrors?.closeRates
+          ? null
+          : data
+            ? formatCloseRateValue(trueGrossRate)
+            : null,
+      detail: data
+        ? [
+            closeRangeLabel,
+            closeRateCounts(
+              trueGrossSample?.sameMonthNetSold,
+              trueGrossSample?.cleanLeads,
+            ),
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : null,
+      sectionError: sectionErrors?.closeRates,
+      emptyIsNoData: true,
+    },
+    {
+      label: "Protected close rate",
+      explanation: data
+        ? `Sold ÷ jobs first held in ${closeWindow?.label ?? data.period.label} (${closeRangeLabel}). Each job once. Target ${data.summary.protectedTargetPct}%.`
+        : "Sold ÷ jobs first held in the selected period (each job once).",
+      value:
+        sectionErrors?.closeRates
+          ? null
+          : data
+            ? formatCloseRateValue(data.summary.protectedCloseRate)
+            : null,
+      detail: data
+        ? [
+            closeRangeLabel,
+            protectedSample
+              ? `${protectedSample.heldSoldN} of ${protectedSample.heldN} held`
+              : null,
+            `target ${data.summary.protectedTargetPct}%`,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : null,
+      sectionError: sectionErrors?.closeRates,
+      emptyIsNoData: true,
+    },
+    {
+      label: "Avg Cycle Time",
+      explanation: data
+        ? `${data.summary.cycleBasis} Period: ${data.period.label}. Sample n=${data.summary.cycleSampleN ?? 0}.`
+        : "Average days from job created_at to sold_at (else first signed estimate). Negatives and ≥365-day outliers excluded.",
+      value:
+        data?.summary.avgCycleTimeDays != null
+          ? `${data.summary.avgCycleTimeDays} days`
+          : data && !sectionErrors?.reps
+            ? "—"
+            : null,
+      detail:
+        data?.summary.cycleSampleN != null && data.summary.cycleSampleN > 0
+          ? `n=${data.summary.cycleSampleN} · created→sold/signed`
+          : data && !sectionErrors?.reps
+            ? "No closed/signed jobs in period"
+            : null,
+      sectionError: sectionErrors?.reps,
+    },
+    {
+      label: "Active Reps",
+      explanation:
+        "Sales reps with at least one signed estimate or sold job in this period. Jose Franco (production/field) excluded from rep-level metrics.",
+      value:
+        data?.summary.activeReps != null
+          ? String(data.summary.activeReps)
+          : null,
+      detail: data?.summary.excludedReps?.length
+        ? `Excludes ${data.summary.excludedReps.join(", ")}`
+        : null,
+      sectionError: sectionErrors?.reps && sectionErrors?.signed
+        ? sectionErrors.reps
+        : undefined,
+    },
+  ];
+
   return (
     <div>
       {/* ---- Section 1: Header ------------------------------------------ */}
@@ -262,17 +426,27 @@ export default function SalesPage() {
             Sales Performance
           </h1>
           <p className="text-sm text-[#8b949e]">
-            Per-rep metrics — estimates signed, monthly close rate, cycle times,
-            and follow-up patterns. Jose Franco excluded from rep rollups.
+            Per-rep metrics — estimates signed, close rates, and cycle times.
+            Jose Franco excluded from rep rollups. Warranty jobs excluded.
           </p>
           {data?.period?.basisNote && (
             <p className="text-[11px] text-[#6e7681] mt-1 max-w-xl">
               {data.period.basisNote}
             </p>
           )}
+          {snapshotStartedAt && (
+            <p className="text-[11px] text-[#6e7681] mt-1">
+              {numbersUpdatedLabel(snapshotStartedAt)}
+              {isFetching && !firstLoad ? " · refreshing…" : ""}
+            </p>
+          )}
+          {snapshotMayBeOutOfDate && (
+            <p role="status" className="text-[11px] text-amber-300 mt-1">
+              {SNAPSHOT_OUT_OF_DATE_WARNING}
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {/* This Week / This Month quick toggles */}
           <div
             role="group"
             aria-label="Period"
@@ -310,108 +484,81 @@ export default function SalesPage() {
               >
                 All Segments
               </SelectItem>
-              {(Object.entries(SEGMENTS) as [Segment, (typeof SEGMENTS)[Segment]][])
-                .filter(([key]) => key !== "warranty")
-                .map(([key, seg]) => (
-                  <SelectItem
-                    key={key}
-                    value={key}
-                    className="text-[#e6edf3] focus:bg-[#21262d] focus:text-[#e6edf3]"
-                  >
-                    {seg.icon} {seg.label}
-                  </SelectItem>
-                ))}
+              {SALES_SEGMENTS.map(([key, seg]) => (
+                <SelectItem
+                  key={key}
+                  value={key}
+                  className="text-[#e6edf3] focus:bg-[#21262d] focus:text-[#e6edf3]"
+                >
+                  {seg.icon} {seg.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           <PeriodSelector value={period} onChange={setPeriod} />
         </div>
       </div>
 
-      {isError && data && (
-        <p role="status" className="mb-3 text-sm text-amber-300">
-          Refresh failed. Showing sales data last loaded at {new Date(dataUpdatedAt).toLocaleString("en-US", { timeZone: "America/Chicago" })} CT.{" "}
-          <button className="underline" onClick={() => void refetch()}>Retry</button>
-        </p>
+      {showPageError && (
+        <div className="mb-6">
+          <ApiErrorState
+            title="Sales data could not be loaded"
+            onRetry={() => void refetch()}
+          />
+        </div>
       )}
-      {data && !data.summary.protectedCloseSample && (
-        <p role="status" className="mb-3 text-sm text-amber-300">
-          Appointment counts could not load. Other sales figures are available.{" "}
-          <button className="underline" onClick={() => void refetch()}>Retry</button>
-        </p>
+
+      {!showPageError && (isError || sectionErrors) && data && (
+        <div className="mb-6">
+          <ApiErrorState
+            title="Some sales sections failed to load"
+            message={
+              sectionErrors
+                ? Object.values(sectionErrors).join(" · ")
+                : "Showing the last good data. Retry to refresh."
+            }
+            onRetry={() => void refetch()}
+          />
+        </div>
       )}
+
       {/* ---- Section 2: Summary KPIs ------------------------------------ */}
+      {!showPageError && (
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4 mb-8">
-        {[
-          {
-            label: "Total Estimates Signed",
-            explanation: "Value of signed estimates in the selected period. If the signing date is missing, we use the status change date. This measures contracts, not payments.",
-            value: data
-              ? formatCurrency(data.summary.totalEstimatesSignedTotal)
-              : null,
-            detail: data
-              ? `${data.summary.totalEstimatesSignedCount} signed estimates`
-              : null,
-          },
-          {
-            label: "Monthly Close Rate",
-            explanation: "Of all eligible leads received this month, how many sold in the same month after cancellations? This company-wide rate stays monthly when you select a week.",
-            value: data ? formatPercent(data.summary.monthlyCloseRate) : null,
-            detail: data
-              ? `${data.summary.monthlyCloseSample.sameMonthNetSold} of ${data.summary.monthlyCloseSample.cleanLeads} new leads sold in ${data.summary.monthlyCloseRateMonth}`
-              : null,
-          },
-          {
-            label: "Protected Close Rate",
-            explanation: "Appointment Ran means an appointment or inspection was marked complete in JobNimbus. Each job counts once, even with repeat visits. The target is 40%.",
-            value: data?.summary.protectedCloseRate != null ? formatPercent(data.summary.protectedCloseRate) : "—",
-            detail: data?.summary.protectedCloseSample
-              ? `Appointment Ran · ${data.summary.protectedCloseSample.heldSoldN} of ${data.summary.protectedCloseSample.heldN} jobs with a completed visit sold · ${data.summary.monthlyCloseRateMonth}`
-              : "Appointment counts unavailable",
-          },
-          {
-            label: "Average Time to Sell",
-            explanation: data
-              ? `${data.summary.cycleBasis} Period: ${data.period.label}. Sample n=${data.summary.cycleSampleN}.`
-              : "Average days from job created_at to sold_at (else first signed estimate). Negatives and ≥365-day outliers excluded.",
-            value: data
-              ? data.summary.avgCycleTimeDays != null
-                ? `${data.summary.avgCycleTimeDays} days`
-                : "—"
-              : null,
-            detail: data
-              ? data.summary.cycleSampleN > 0
-                ? `From lead to sale across ${data.summary.cycleSampleN} jobs`
-                : "No closed/signed jobs in period"
-              : null,
-          },
-          {
-            label: "Active Reps",
-            explanation:
-              "Sales reps with at least one signed estimate or sold job in this period. Jose Franco (production/field) excluded from rep-level metrics.",
-            value: data ? String(data.summary.activeReps) : null,
-            detail: data?.summary.excludedReps?.length
-              ? `Excludes ${data.summary.excludedReps.join(", ")}`
-              : null,
-          },
-        ].map((kpi) => (
+        {kpis.map((kpi) => (
           <Card key={kpi.label} className="bg-[#161b22] border-[#30363d]">
             <CardHeader className="pb-2">
               <InfoTooltip label={kpi.label} explanation={kpi.explanation}>
-                <CardTitle className="text-xs font-medium text-[#8b949e]">{kpi.label}</CardTitle>
+                <CardTitle className="text-xs font-medium text-[#8b949e]">
+                  {kpi.label}
+                </CardTitle>
               </InfoTooltip>
             </CardHeader>
             <CardContent>
-              {isLoading ? (
+              {firstLoad ? (
                 <Skeleton className="h-8 w-24 bg-[#21262d]" />
-              ) : isError && !data ? (
-                <p className="text-sm text-[#f85149]">—</p>
+              ) : kpi.sectionError ? (
+                <TileRetry
+                  message="Failed to load"
+                  onRetry={() => void refetch()}
+                />
               ) : kpi.value == null ? (
-                <Skeleton className="h-8 w-24 bg-[#21262d]" />
+                <p className="text-2xl font-bold text-[#8b949e]">No data</p>
               ) : (
                 <>
-                  <p className="text-2xl font-bold text-[#e6edf3]">{kpi.value}</p>
+                  <p
+                    className={`text-2xl font-bold tabular-nums ${
+                      kpi.value === "No data"
+                        ? "text-[#8b949e]"
+                        : "text-[#e6edf3]"
+                    }`}
+                  >
+                    {kpi.value}
+                  </p>
                   {kpi.detail && (
-                    <p className="text-xs text-[#aab4bf] mt-1">{kpi.detail}</p>
+                    <p className="text-[11px] text-[#6e7681] mt-1">
+                      {kpi.detail}
+                    </p>
                   )}
                 </>
               )}
@@ -419,6 +566,8 @@ export default function SalesPage() {
           </Card>
         ))}
       </div>
+      )}
+
       {/* ---- NSLI & True Gross suite (add-only; independent date windows) */}
       <RevenuePerEmployee />
       <NsliAnalyticsSuite excludeWarranty />
@@ -431,30 +580,66 @@ export default function SalesPage() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {isLoading ? (
+          {firstLoad ? (
             <div className="space-y-3">
               {[1, 2, 3, 4].map((i) => (
                 <div key={i} className="flex items-center gap-4">
                   <Skeleton className="h-5 w-28 bg-[#21262d]" />
                   {[1, 2, 3, 4, 5, 6].map((j) => (
-                    <Skeleton key={j} className="h-5 w-14 bg-[#21262d] ml-auto" />
+                    <Skeleton
+                      key={j}
+                      className="h-5 w-14 bg-[#21262d] ml-auto"
+                    />
                   ))}
                 </div>
               ))}
             </div>
+          ) : sectionErrors?.reps && sortedReps.length === 0 ? (
+            <TileRetry
+              message={sectionErrors.reps}
+              onRetry={() => void refetch()}
+            />
           ) : (
             <Table>
               <TableHeader>
                 <TableRow className="border-[#30363d] hover:bg-transparent">
                   {(
                     [
-                      { field: "repName" as SortField, label: "Rep Name", align: "left" },
-                      { field: "totalJobs" as SortField, label: "Total Jobs", align: "right" },
-                      { field: "wonJobs" as SortField, label: "Won", align: "right" },
-                      { field: "lostJobs" as SortField, label: "Lost", align: "right" },
-                      { field: "closeRate" as SortField, label: "Close Rate", align: "right" },
-                      { field: "revenue" as SortField, label: "Estimates Signed $", align: "right" },
-                      { field: "avgCycleDays" as SortField, label: "Avg Cycle Days", align: "right" },
+                      {
+                        field: "repName" as SortField,
+                        label: "Rep Name",
+                        align: "left",
+                      },
+                      {
+                        field: "totalJobs" as SortField,
+                        label: "Total Jobs",
+                        align: "right",
+                      },
+                      {
+                        field: "wonJobs" as SortField,
+                        label: "Won",
+                        align: "right",
+                      },
+                      {
+                        field: "lostJobs" as SortField,
+                        label: "Lost",
+                        align: "right",
+                      },
+                      {
+                        field: "closeRate" as SortField,
+                        label: "Close Rate",
+                        align: "right",
+                      },
+                      {
+                        field: "revenue" as SortField,
+                        label: "Estimates Signed $",
+                        align: "right",
+                      },
+                      {
+                        field: "avgCycleDays" as SortField,
+                        label: "Avg Cycle Days",
+                        align: "right",
+                      },
                     ] as const
                   ).map((col) => (
                     <TableHead
@@ -511,7 +696,9 @@ export default function SalesPage() {
                         </span>
                       </TableCell>
                       <TableCell className="text-right text-[#e6edf3] font-medium tabular-nums">
-                        {formatCurrency(rep.estimatesSignedTotal ?? rep.revenue)}
+                        {formatCurrency(
+                          rep.estimatesSignedTotal ?? rep.revenue,
+                        )}
                         {rep.estimatesSignedCount > 0 && (
                           <span className="block text-[10px] font-normal text-[#6e7681]">
                             n={rep.estimatesSignedCount}
@@ -542,7 +729,7 @@ export default function SalesPage() {
                       colSpan={7}
                       className="text-center text-[#8b949e] py-8"
                     >
-                      No rep data for this period
+                      No data
                     </TableCell>
                   </TableRow>
                 )}
@@ -560,11 +747,16 @@ export default function SalesPage() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {isLoading ? (
+          {firstLoad ? (
             <Skeleton className="h-[280px] w-full bg-[#21262d]" />
+          ) : sectionErrors?.reps && sortedReps.length === 0 ? (
+            <TileRetry
+              message={sectionErrors.reps}
+              onRetry={() => void refetch()}
+            />
           ) : sortedReps.length === 0 ? (
             <div className="flex items-center justify-center h-[280px]">
-              <p className="text-sm text-[#8b949e]">No data available</p>
+              <p className="text-sm text-[#8b949e]">No data</p>
             </div>
           ) : (
             <ResponsiveContainer width="100%" height={280}>
@@ -585,7 +777,10 @@ export default function SalesPage() {
                   domain={[0, 100]}
                   tickFormatter={(v: number) => `${v}%`}
                 />
-                <Tooltip content={<CustomTooltip />} cursor={{ fill: "rgba(88,166,255,0.08)" }} />
+                <Tooltip
+                  content={<CustomTooltip />}
+                  cursor={{ fill: "rgba(88,166,255,0.08)" }}
+                />
                 <Legend
                   verticalAlign="top"
                   height={32}
@@ -609,168 +804,13 @@ export default function SalesPage() {
         </CardContent>
       </Card>
 
-      {/* ---- Section 5: Status-to-Status Conversions (Overall Pipeline) --- */}
-      <ConversionFunnel period={period} segment={segment === "all" ? undefined : segment} excludeWarranty />
+      {/* ---- Section 5: Status-to-Status Conversions --- */}
+      <ConversionFunnel
+        period={period}
+        segment={segment === "all" ? undefined : segment}
+        excludeWarranty
+      />
       <div className="mb-6" />
-
-      {/* ---- Section 6 & 7: Follow-Up Metrics + Time Between Statuses --- */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-        {/* Follow-Up Metrics */}
-        <Card className="bg-[#161b22] border-[#30363d]">
-          <CardHeader>
-            <CardTitle className="text-sm font-semibold text-[#e6edf3]">
-              Follow-Up Metrics
-              {selectedRep && (
-                <span className="ml-2 text-xs font-normal text-[#58a6ff]">
-                  {selectedRep.repName}
-                </span>
-              )}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {isLoading ? (
-              <div className="space-y-3">
-                {[1, 2, 3].map((i) => (
-                  <Skeleton key={i} className="h-16 w-full bg-[#21262d]" />
-                ))}
-              </div>
-            ) : !selectedRep ? (
-              <p className="text-sm text-[#8b949e] py-4">
-                Select a rep to view follow-up metrics
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 gap-3">
-                <div className="bg-[#21262d] rounded-lg px-4 py-4">
-                  <p className="text-xs text-[#8b949e] mb-1">
-                    Avg Follow-ups After Estimate
-                  </p>
-                  <p className="text-xl font-bold text-[#e6edf3] tabular-nums">
-                    {selectedRep.followUpMetrics.avgAfterEstimate.toFixed(1)}
-                    <span className="text-sm font-normal text-[#8b949e] ml-1">
-                      contacts
-                    </span>
-                  </p>
-                </div>
-                <div className="bg-[#21262d] rounded-lg px-4 py-4">
-                  <p className="text-xs text-[#8b949e] mb-1">
-                    Avg Follow-ups After Appointment
-                  </p>
-                  <p className="text-xl font-bold text-[#e6edf3] tabular-nums">
-                    {selectedRep.followUpMetrics.avgAfterAppointment.toFixed(1)}
-                    <span className="text-sm font-normal text-[#8b949e] ml-1">
-                      contacts
-                    </span>
-                  </p>
-                </div>
-                <div className="bg-[#21262d] rounded-lg px-4 py-4">
-                  <p className="text-xs text-[#8b949e] mb-1">
-                    Jobs with Zero Follow-up
-                  </p>
-                  <p className="text-xl font-bold tabular-nums">
-                    <span
-                      className={
-                        selectedRep.followUpMetrics.jobsWithZeroFollowUp > 0
-                          ? "text-red-400"
-                          : "text-green-400"
-                      }
-                    >
-                      {selectedRep.followUpMetrics.jobsWithZeroFollowUp}
-                    </span>
-                    <span className="text-sm font-normal text-[#8b949e] ml-1">
-                      jobs
-                    </span>
-                  </p>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Time Between Statuses */}
-        <Card className="bg-[#161b22] border-[#30363d]">
-          <CardHeader>
-            <CardTitle className="text-sm font-semibold text-[#e6edf3]">
-              Time Between Statuses
-              {selectedRep && (
-                <span className="ml-2 text-xs font-normal text-[#58a6ff]">
-                  {selectedRep.repName}
-                </span>
-              )}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {isLoading ? (
-              <div className="space-y-3">
-                {[1, 2, 3, 4, 5].map((i) => (
-                  <Skeleton key={i} className="h-8 w-full bg-[#21262d]" />
-                ))}
-              </div>
-            ) : !selectedRep ? (
-              <p className="text-sm text-[#8b949e] py-4">
-                Select a rep to view timing data
-              </p>
-            ) : selectedRep.timeBetweenStatuses.length === 0 ? (
-              <p className="text-sm text-[#8b949e] py-4">
-                No timing data for {selectedRep.repName}
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow className="border-[#30363d] hover:bg-transparent">
-                    <TableHead className="text-[#8b949e]">From</TableHead>
-                    <TableHead className="text-[#8b949e]" />
-                    <TableHead className="text-[#8b949e]">To</TableHead>
-                    <TableHead className="text-right text-[#8b949e]">
-                      Avg Days
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {selectedRep.timeBetweenStatuses.map((row, idx) => (
-                    <TableRow
-                      key={idx}
-                      className="border-[#21262d] hover:bg-[#21262d]"
-                    >
-                      <TableCell className="text-[#e6edf3] text-sm">
-                        {row.fromStatus}
-                      </TableCell>
-                      <TableCell className="text-[#484f58] text-center">
-                        &rarr;
-                      </TableCell>
-                      <TableCell className="text-[#e6edf3] text-sm">
-                        {row.toStatus}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        <span
-                          className={
-                            row.avgDays <= 2
-                              ? "text-green-400"
-                              : row.avgDays <= 5
-                                ? "text-[#d29922]"
-                                : "text-red-400"
-                          }
-                        >
-                          {row.avgDays.toFixed(1)}d
-                        </span>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* ---- Error State ------------------------------------------------- */}
-      {isError && !data && (
-        <div className="mt-6">
-          <ApiErrorState
-            title="Sales data could not be loaded"
-            onRetry={() => void refetch()}
-          />
-        </div>
-      )}
     </div>
   );
 }
