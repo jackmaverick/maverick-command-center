@@ -60,6 +60,11 @@ export async function queryOne<T = Record<string, unknown>>(
  */
 export async function queryReadOnly<T = Record<string, unknown>>(text: string, params?: unknown[], timeoutMs = QUERY_READ_ONLY_TIMEOUT_MS): Promise<T[]> {
   const client = await getPool().connect();
+  // The pool only listens for errors on idle clients. A dropped connection
+  // during a transaction must fail this request without crashing the process.
+  let disconnected = false;
+  const onDisconnect = () => { disconnected = true; };
+  client.on("error", onDisconnect);
   try {
     await client.query("BEGIN READ ONLY");
     await client.query(`SET LOCAL statement_timeout = ${Math.max(1000, Math.floor(timeoutMs))}`);
@@ -67,9 +72,10 @@ export async function queryReadOnly<T = Record<string, unknown>>(text: string, p
     await client.query("COMMIT");
     return result.rows as T[];
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    if (!disconnected) await client.query("ROLLBACK").catch(onDisconnect);
     throw error;
   } finally {
-    client.release();
+    client.off("error", onDisconnect);
+    client.release(disconnected);
   }
 }

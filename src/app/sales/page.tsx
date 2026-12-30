@@ -32,6 +32,7 @@ import {
 import { PeriodSelector } from "@/components/layout/period-selector";
 import { ConversionFunnel } from "@/components/ConversionFunnel";
 import { InfoTooltip } from "@/components/InfoTooltip";
+import { RevenuePerEmployee } from "@/components/sales/RevenuePerEmployee";
 import { NsliAnalyticsSuite } from "@/components/sales/NsliAnalyticsSuite";
 import { formatCurrency, formatPercent } from "@/lib/dates";
 import { SEGMENTS, CHART_COLORS } from "@/lib/constants";
@@ -183,7 +184,7 @@ export default function SalesPage() {
 
   const segmentParam = segment === "all" ? "" : `&segment=${segment}`;
 
-  const { data, isLoading, isError, refetch } = useQuery<SalesData>({
+  const { data, dataUpdatedAt, isLoading, isError, refetch } = useQuery<SalesData>({
     queryKey: ["sales", period, segment],
     queryFn: async () => {
       const res = await fetch(`/api/sales?period=${period}${segmentParam}`);
@@ -326,43 +327,43 @@ export default function SalesPage() {
         </div>
       </div>
 
+      {isError && data && (
+        <p role="status" className="mb-3 text-sm text-amber-300">
+          Refresh failed. Showing sales data last loaded at {new Date(dataUpdatedAt).toLocaleString("en-US", { timeZone: "America/Chicago" })} CT.{" "}
+          <button className="underline" onClick={() => void refetch()}>Retry</button>
+        </p>
+      )}
       {/* ---- Section 2: Summary KPIs ------------------------------------ */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4 mb-8">
         {[
           {
             label: "Total Estimates Signed",
-            explanation: data
-              ? `Count and $ of Approved/Invoiced estimates signed in ${data.period.label} (America/Chicago). Timestamp = COALESCE(date_signed, jn_date_status_change). Not invoice/cash revenue.`
-              : "Count and $ of Approved/Invoiced estimates signed in the selected period (estimate-signed accrual).",
+            explanation: "Value of signed estimates in the selected period. If the signing date is missing, we use the status change date. This measures contracts, not payments.",
             value: data
               ? formatCurrency(data.summary.totalEstimatesSignedTotal)
               : null,
             detail: data
-              ? `${data.summary.totalEstimatesSignedCount} signed · n=${data.summary.totalEstimatesSignedCount}`
+              ? `${data.summary.totalEstimatesSignedCount} signed estimates`
               : null,
           },
           {
             label: "Monthly Close Rate",
-            explanation: data
-              ? `Same-month True Gross for ${data.summary.monthlyCloseRateMonth}: (net sold in month whose lead was also created in that month) ÷ clean leads created in that month. From v_csr_clean_leads + v_csr_sold_jobs. n=${data.summary.monthlyCloseSample.sameMonthNetSold}/${data.summary.monthlyCloseSample.cleanLeads}. Target ${data.summary.trueGrossTargetLowPct}–${data.summary.trueGrossTargetHighPct}%. Lifetime True Gross (${data.summary.lifetimeTrueGrossCloseRate != null ? formatPercent(data.summary.lifetimeTrueGrossCloseRate) : "—"}; n=${data.summary.lifetimeTrueGrossSample.netSold}/${data.summary.lifetimeTrueGrossSample.cleanLeads}) is secondary.`
-              : "Same-month net sold ÷ clean leads created in the close-rate month.",
+            explanation: "Of all eligible leads received this month, how many sold in the same month after cancellations? This company-wide rate stays monthly when you select a week.",
             value: data ? formatPercent(data.summary.monthlyCloseRate) : null,
             detail: data
-              ? `${data.summary.monthlyCloseRateMonth} · n=${data.summary.monthlyCloseSample.sameMonthNetSold}/${data.summary.monthlyCloseSample.cleanLeads}`
+              ? `${data.summary.monthlyCloseSample.sameMonthNetSold} of ${data.summary.monthlyCloseSample.cleanLeads} new leads sold in ${data.summary.monthlyCloseRateMonth}`
               : null,
           },
           {
             label: "Protected Close Rate",
-            explanation: data
-              ? `Sold ÷ Held for ${data.summary.monthlyCloseRateMonth} from v_true_close_rate_monthly. Target ${data.summary.protectedTargetPct}%. n=${data.summary.protectedCloseSample.heldSoldN}/${data.summary.protectedCloseSample.heldN}.`
-              : "Sold ÷ Held (Protected) for the close-rate month.",
+            explanation: "Appointment Ran means an appointment or inspection was marked complete in JobNimbus. Each job counts once, even with repeat visits. The target is 40%.",
             value: data ? formatPercent(data.summary.protectedCloseRate) : null,
             detail: data
-              ? `n=${data.summary.protectedCloseSample.heldSoldN}/${data.summary.protectedCloseSample.heldN} · target ${data.summary.protectedTargetPct}%`
+              ? `Appointment Ran · ${data.summary.protectedCloseSample.heldSoldN} of ${data.summary.protectedCloseSample.heldN} jobs with a completed visit sold · ${data.summary.monthlyCloseRateMonth}`
               : null,
           },
           {
-            label: "Avg Cycle Time",
+            label: "Average Time to Sell",
             explanation: data
               ? `${data.summary.cycleBasis} Period: ${data.period.label}. Sample n=${data.summary.cycleSampleN}.`
               : "Average days from job created_at to sold_at (else first signed estimate). Negatives and ≥365-day outliers excluded.",
@@ -373,7 +374,7 @@ export default function SalesPage() {
               : null,
             detail: data
               ? data.summary.cycleSampleN > 0
-                ? `n=${data.summary.cycleSampleN} · created→sold/signed`
+                ? `From lead to sale across ${data.summary.cycleSampleN} jobs`
                 : "No closed/signed jobs in period"
               : null,
           },
@@ -396,7 +397,7 @@ export default function SalesPage() {
             <CardContent>
               {isLoading ? (
                 <Skeleton className="h-8 w-24 bg-[#21262d]" />
-              ) : isError ? (
+              ) : isError && !data ? (
                 <p className="text-sm text-[#f85149]">—</p>
               ) : kpi.value == null ? (
                 <Skeleton className="h-8 w-24 bg-[#21262d]" />
@@ -404,7 +405,7 @@ export default function SalesPage() {
                 <>
                   <p className="text-2xl font-bold text-[#e6edf3]">{kpi.value}</p>
                   {kpi.detail && (
-                    <p className="text-[11px] text-[#6e7681] mt-1">{kpi.detail}</p>
+                    <p className="text-xs text-[#aab4bf] mt-1">{kpi.detail}</p>
                   )}
                 </>
               )}
@@ -413,6 +414,7 @@ export default function SalesPage() {
         ))}
       </div>
       {/* ---- NSLI & True Gross suite (add-only; independent date windows) */}
+      <RevenuePerEmployee />
       <NsliAnalyticsSuite excludeWarranty />
 
       {/* ---- Section 3: Rep Leaderboard Table --------------------------- */}
@@ -755,7 +757,7 @@ export default function SalesPage() {
       </div>
 
       {/* ---- Error State ------------------------------------------------- */}
-      {isError && (
+      {isError && !data && (
         <div className="mt-6">
           <ApiErrorState
             title="Sales data could not be loaded"

@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { getNsliAnalytics } from "@/lib/nsli-analytics";
 import { withServerCache, DEFAULT_TTL_MS } from "@/lib/server-cache";
@@ -16,7 +17,7 @@ const DEFAULT_RECORD_TYPES = new Set([
   "Lite Commercial",
 ]);
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const raw = request.nextUrl.searchParams.get("record_type") ?? "ALL";
     const recordType = raw.trim() || "ALL";
@@ -64,3 +65,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = cachedReport(["/api/sales/nsli-analytics?record_type=ALL&exclude_warranty=true"], 60, loadReport);

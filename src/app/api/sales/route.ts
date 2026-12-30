@@ -1,3 +1,4 @@
+import { cachedReport } from "@/lib/report-cache";
 import { NextRequest, NextResponse } from "next/server";
 import { query, queryReadOnly } from "@/lib/db";
 import { getDateRange, isValidPeriodKey, type PeriodKey } from "@/lib/dates";
@@ -121,7 +122,7 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-export async function GET(request: NextRequest) {
+async function loadReport(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const requestedPeriod = searchParams.get("period") ?? "reference";
@@ -147,7 +148,7 @@ export async function GET(request: NextRequest) {
 
     const range = getDateRange(period);
     const closeMonth = resolveCloseRateMonth(period);
-    const cacheKey = `sales:${period}:${segment ?? ""}:${repJnid ?? ""}:${trade}`;
+    const cacheKey = `sales:${range.start.toISOString()}:${period}:${segment ?? ""}:${repJnid ?? ""}:${trade}`;
 
     // Jobs enter the period when they have a signed estimate in-window
     // (accrual / contract-signed basis), not by job created_at or invoice date.
@@ -201,7 +202,7 @@ export async function GET(request: NextRequest) {
     ];
     let sIdx = 3;
     // Always join v_jobs_clean so we can apply the Warranty exclusion.
-    let signedJobJoin = "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
+    const signedJobJoin = "JOIN metrics.v_jobs_clean j ON j.jnid = estimate.job_jnid";
     signedWhereParts.push(EXCLUDE_WARRANTY_SQL);
     if (segment) {
       signedWhereParts.push(segmentWhereClause(sIdx));
@@ -277,7 +278,7 @@ export async function GET(request: NextRequest) {
       ),
       // Same-month Monthly Close Rate (company-wide, not rep-scoped).
       // Warranty excluded by standing rule.
-      queryReadOnly<SameMonthCloseRow>(
+      withServerCache(`sales:same-month:${closeMonth.monthStart}`, DEFAULT_TTL_MS, () => queryReadOnly<SameMonthCloseRow>(
         `WITH bounds AS (
            SELECT $1::date AS month_start, $2::date AS month_end_exclusive
          ),
@@ -309,10 +310,10 @@ export async function GET(request: NextRequest) {
          FROM leads l
          CROSS JOIN same_month_sold s`,
         [closeMonth.monthStart, closeMonth.monthEndExclusive]
-      ),
+      )),
       // Protected & lifetime true-gross close rate — sum across non-Warranty record types
       // rather than reading the pre-rolled 'ALL' row (which includes Warranty).
-      queryReadOnly<ProtectedCloseRow>(
+      withServerCache(`sales:protected:${closeMonth.monthStart}`, DEFAULT_TTL_MS, () => queryReadOnly<ProtectedCloseRow>(
         `SELECT
            SUM(held_n)::text AS held_n,
            SUM(held_sold_n)::text AS held_sold_n,
@@ -332,7 +333,7 @@ export async function GET(request: NextRequest) {
          WHERE record_type NOT IN ('ALL', 'Warranty')
            AND month_start = $1::date`,
         [closeMonth.monthStart]
-      ),
+      )),
     ]);
 
     const signedByRep = new Map(
@@ -505,3 +506,5 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }
+
+export const GET = cachedReport(["/api/sales?period=month","/api/sales?period=week"], 60, loadReport);
