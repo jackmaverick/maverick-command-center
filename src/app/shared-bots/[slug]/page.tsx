@@ -1,3 +1,4 @@
+import Editing from "../editing";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
@@ -9,7 +10,7 @@ import {
   RotateCcw,
   GraduationCap,
 } from "lucide-react";
-import { guides } from "../guides";
+import { guides, editing } from "../guides";
 
 type Props = { params: Promise<{ slug: string }> };
 export const dynamic = "force-dynamic";
@@ -28,8 +29,12 @@ export default async function BotGuide({ params }: Props) {
   if (!bot) notFound();
   const steps = [
     { title: "Start", icon: Play, text: bot.trigger },
-    { title: "Bot checks", icon: ScanSearch, text: bot.check },
-    { title: "Human review", icon: Hand, text: bot.hold },
+    {
+      title: "What the bot can check with access",
+      icon: ScanSearch,
+      text: bot.check,
+    },
+    { title: "Human review and limits", icon: Hand, text: bot.hold },
     { title: "Verify the result", icon: ListChecks, text: bot.proof },
   ];
   return (
@@ -73,7 +78,8 @@ export default async function BotGuide({ params }: Props) {
         </ul>
         <p className="mt-2 text-sm text-slate-400">
           Training summaries only. Check the team process register for the
-          approved version and owner.
+          approved version and owner. Find this role in the team wiki at{" "}
+          <code className="break-all text-sky-200">{bot.reference}</code>.
         </p>
       </section>
       <section>
@@ -122,12 +128,15 @@ export default async function BotGuide({ params }: Props) {
       </section>
       <section>
         <h2 className="font-semibold">Access & updates · {bot.date}</h2>
-        <p className="mt-1 text-slate-300">{bot.update}</p>
+        <p className="mt-1 text-slate-300">
+          <strong>{bot.access}</strong> · {bot.update}
+        </p>
         <p className="mt-2 text-sm text-slate-400">
           Source · Maverick team wiki and December access audit. Confirm your
           own access in Grok.
         </p>
       </section>
+      <Editing notes={editing} />
       <nav
         aria-label="Related guides"
         className="flex flex-wrap gap-4 border-t border-slate-700 pt-4 text-sm"

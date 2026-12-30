@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseGuides } from "./guides";
+import { parseCatalog } from "./guides";
 import {
   isNavigationTabActive,
   navigationGroups,
@@ -10,6 +10,8 @@ const example = {
   slug: "example",
   team: "Sales",
   reports: "Lead",
+  access: "Team listing",
+  reference: "Example home",
   systems: "Calendar",
   sop: "Availability",
   procedures: ["Slot review"],
@@ -34,16 +36,20 @@ describe("shared bot training", () => {
     );
   });
   it("requires complete guides with unique safe links", () => {
-    expect(parseGuides(undefined)).toEqual([]);
-    expect(parseGuides(JSON.stringify([example]))).toEqual([example]);
+    expect(parseCatalog(undefined).guides).toEqual([]);
+    const catalog = (guides: unknown[]) =>
+      JSON.stringify({ guides, editing: ["Policy"] });
+    expect(parseCatalog(catalog([example])).guides).toEqual([example]);
     for (const rows of [
       [example, example],
       [{ ...example, slug: "../other" }],
       [{ ...example, hold: "" }],
+      [{ ...example, access: "" }],
+      [{ ...example, reference: "" }],
       [{ ...example, procedures: [] }],
       [{ ...example, proof: null }],
     ]) {
-      expect(() => parseGuides(JSON.stringify(rows))).toThrow(
+      expect(() => parseCatalog(catalog(rows))).toThrow(
         "Invalid shared bot catalog",
       );
     }
