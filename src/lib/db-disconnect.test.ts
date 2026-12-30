@@ -23,7 +23,8 @@ it("discards a disconnected reader and allows the next request", async () => {
       release: vi.fn(),
     });
     connect.mockResolvedValue(client);
-    await expect(queryReadOnly("SELECT broken")).rejects.toThrow("query interrupted");
+    await expect(queryReadOnly("SELECT broken", [], 50_000)).rejects.toThrow("query interrupted");
+    expect(client.query).toHaveBeenCalledWith("SET LOCAL statement_timeout = 25000");
     expect(client.release).toHaveBeenCalledWith(true);
     expect(client.listenerCount("error")).toBe(0);
     await expect(queryReadOnly("SELECT ok")).resolves.toEqual([{ ok: true }]);
